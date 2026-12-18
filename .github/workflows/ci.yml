@@ -36,7 +36,7 @@ jobs:
       - name: Run test suite
         run: pytest -v
       - name: Verify sdist and wheel build
-        run: python -m build --no-isolation --outdir /tmp/pqcheck-dist
+        run: python -m build --outdir /tmp/pqcheck-dist
       - name: Smoke test CLI (pqcheck + qrc compat alias)
         run: |
           pqcheck --version

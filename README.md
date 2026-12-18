@@ -158,14 +158,14 @@ See the living, dated **[PQC Standards & Guidance Log](docs/PQC_STANDARDS_LOG.md
 
 Audited across 6 household-name repositories in **0.4–2.2 seconds each** (`X = 10y`, `Z = 10y`). Full findings & nuance in **[docs/reports/flagship-oss-benchmark-2026.md](docs/reports/flagship-oss-benchmark-2026.md)** (plus our earlier infrastructure benchmark in [oss-benchmark-2026.md](docs/reports/oss-benchmark-2026.md)).
 
-| Project | Repository | Languages | Score | P0 | P1 | OK (PQC) | Key Signal |
-|---|---|---|---:|---:|---:|---:|---|
-| **OpenAI** | `openai/openai-python` | Python | **64/100 (C)** | 0 | 3 | 0 | `httpx2`, `aiohttp`, `urllib3` TLS transport (needs OpenSSL 3.5+) |
-| **Anthropic (Claude)** | `anthropics/anthropic-sdk-python` | Python | **51/100 (D)** | 1\* | 2 | 0 | `httpx2`/`aiohttp` TLS + 1 non-security Git blob SHA-1 helper |
-| **Microsoft** | `microsoft/semantic-kernel` | C# + Python | **40/100 (D)** | 0 | 5 | 0 | .NET `System.IdentityModel.Tokens.Jwt` + Python `pyjwt`/`httpx`/`aiohttp` |
-| **Cloudflare** | `cloudflare/circl` | Go | **Crypto Lib** | 0 | 19 | **4** | **4 Hybrid `X25519MLKEM768` PQC modules** + 18 `BLS12-381` pairing modules |
-| **Ethereum** | `ethereum/go-ethereum` | Go | **0/100 (F)** | 0 | 199 | 0 | `110 secp256k1`, `77 Schnorr`, `5 ECDSA`, `4 BLS12-381`, `golang-jwt` |
-| **Bitcoin** | `bitcoin/bitcoin` | C / C++ | **0/100 (F)** | 23 | 194 | 0 | `112 secp256k1`, `82 BIP-340 Schnorr`, `14 RIPEMD-160`, `9 SHA-1` |
+| Project | Repository | Languages | Score | P0 | P1 | P2 | OK (PQC) | Key Signal |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| **Cloudflare** | `cloudflare/circl` | Go | **88/100 (B)** | 0 | 19 | 0 | **4** | **4 Hybrid `X25519MLKEM768` PQC modules** + 18 `BLS12-381` pairing modules |
+| **OpenAI** | `openai/openai-python` | Python | **88/100 (B)** | 0 | 3 | 0 | 0 | Clean SDK; TLS via `httpx2`/`aiohttp`/`urllib3` (needs OpenSSL 3.5+) |
+| **Microsoft** | `microsoft/semantic-kernel` | C# + Python | **80/100 (B)** | 0 | 5 | 0 | 0 | .NET `System.IdentityModel.Tokens.Jwt` + Python `pyjwt`/`httpx`/`aiohttp` |
+| **Anthropic (Claude)** | `anthropics/anthropic-sdk-python` | Python | **63/100 (C)** | 1\* | 2 | 0 | 0 | Clean SDK + TLS via `httpx2`/`aiohttp` + 1 Git blob SHA-1 helper (**88/100 B** with `# pqcheck: ignore`) |
+| **Ethereum** | `ethereum/go-ethereum` | Go | **53/100 (D)** | 0 | 199 | 0 | 0 | Shor-broken `110 secp256k1`, `77 Schnorr`, `5 ECDSA`, `4 BLS12-381`, `golang-jwt` |
+| **Bitcoin** | `bitcoin/bitcoin` | C / C++ | **42/100 (D)** | 9 | 194 | 14 | 0 | Shor-broken `112 secp256k1`, `82 BIP-340 Schnorr` + legacy `14 RIPEMD-160` & `9 SHA-1` |
 
 ---
 

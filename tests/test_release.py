@@ -21,7 +21,7 @@ def test_public_api_exports_and_versions():
 
 
 def test_classifier_rule_and_alias_invariants():
-    for key, finding in _RULES.items():
+    for _key, finding in _RULES.items():
         assert finding.primitive.strip()
         assert isinstance(finding.exposure, Exposure)
         assert isinstance(finding.category, Category)

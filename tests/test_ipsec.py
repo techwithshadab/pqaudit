@@ -133,3 +133,13 @@ def test_what_a_section_shares_is_still_read():
     text += "conn b\n\talso=a\n\tauto=add\n"
     read = [(c.name, c.settings["ike"].value, len(c.auth)) for c in read_connections(text)]
     assert read == [("a", "aes256-sha256-x25519", 1), ("b", "aes256-sha256-x25519", 1)]
+
+
+def test_phase2alg_wins_over_esp_when_a_connection_has_both():
+    text = "conn both\n\tike=aes256-sha256-x25519\n\tesp=aes128-sha1\n\tphase2alg=aes_gcm256\n\tauto=add\n"
+    (connection,) = read_connections(text)
+    assert [child["esp_proposals"].value for child in connection.children] == ["aes_gcm256"]
+    (only_esp,) = read_connections(text.replace("\tphase2alg=aes_gcm256\n", ""))
+    assert [child["esp_proposals"].value for child in only_esp.children] == ["aes128-sha1"]
+    (neither,) = read_connections(text.replace("\tesp=aes128-sha1\n", "").replace("\tphase2alg=aes_gcm256\n", ""))
+    assert neither.children == []

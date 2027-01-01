@@ -16,7 +16,11 @@ Design rules, in priority order:
 Figures are generated rather than drawn so they cannot drift from the tool.
 """
 from __future__ import annotations
-import html, json, pathlib, sys, os
+import html
+import json
+import pathlib
+import sys
+import os
 
 OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build")
 OUT.mkdir(parents=True, exist_ok=True)
@@ -156,7 +160,6 @@ def architecture():
 
     # Content-driven height so nothing is ever clipped.
     head_h, row_h, pad_in = 104, 26, 24
-    rows_max = max(len(wrap(i, 30)) for _, _, _, items in stages for i in items for _ in [0]) if False else 0
     def card_rows(items):
         return sum(len(wrap(i, 34)) for i in items)
     body_rows = max(card_rows(items) for *_, items in stages)

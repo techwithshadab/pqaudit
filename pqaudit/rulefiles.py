@@ -233,7 +233,7 @@ def check_rule(rule: FileRule) -> list[str]:
         extension = next(iter(ready.languages))
 
         def found(code: str) -> set[str]:
-            hits = ready.scan(extension, code, include_tests=True)
+            hits = ready.scan(extension, code, include_tests=True)  # noqa: B023 - called within this iteration
             return {classify(hit.primitive).primitive for _, hit, _, _ in hits}
 
         for code, wanted in rule.examples:

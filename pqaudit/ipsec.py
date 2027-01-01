@@ -353,7 +353,9 @@ def _ipsec_connections(text: str) -> Iterator[Connection]:
             merged.setdefault(key, setting)
         if merged.get("type", Setting("", 0)).value.lower() in ("passthrough", "drop", "reject"):
             continue
-        child = {"esp_proposals": merged[key] for key in ("esp", "phase2alg") if key in merged}
+        # Libreswan's phase2alg wins over esp when a connection has both.
+        proposal = next((merged[key] for key in ("phase2alg", "esp") if key in merged), None)
+        child = {"esp_proposals": proposal} if proposal is not None else {}
         auth = [merged[key] for key in ("authby", "auth", "leftauth", "rightauth") if key in merged]
         yield Connection(name, number, merged, [child] if child else [], auth)
 

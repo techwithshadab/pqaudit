@@ -10,7 +10,6 @@ from ..algnames import (
     WEAK_HASHES,
     curve_primitive,
     parse_algorithm,
-    parse_cipher_list,
     parse_jose,
     read_group_list,
 )

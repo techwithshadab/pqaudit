@@ -398,7 +398,7 @@ class _HelloReply:
     tls13: bool = False
     alert: int | None = None
     error: str | None = None
-    # How the attempt ended: reply | alert | timeout | reset | closed | unreachable
+    # How the attempt ended: reply | alert | timeout | reset | closed | fragmented | unreachable
     ending: str = "reply"
 
 
@@ -566,21 +566,21 @@ def _recv_exactly(sock: DeadlineSocket, size: int) -> bytes:
     return data
 
 
-def _recv_tls_record(sock: DeadlineSocket) -> bytes:
-    header = b""
-    while len(header) < 5:
-        chunk = sock.recv(5 - len(header))
-        if not chunk:
-            return header
-        header += chunk
-    rec_len = struct.unpack("!H", header[3:5])[0]
-    body = b""
-    while len(body) < rec_len:
-        chunk = sock.recv(min(4096, rec_len - len(body)))
-        if not chunk:
-            break
-        body += chunk
-    return header + body
+def _read_reply(conn: DeadlineSocket) -> tuple[bytes, bool, BaseException | None]:
+    """Read one TLS record: (bytes received, whether the record is whole, the error that ended it)."""
+    data = b""
+    need = 5
+    try:
+        while len(data) < need:
+            chunk = conn.recv(min(4096, need - len(data)))
+            if not chunk:
+                break
+            data += chunk
+            if len(data) == 5 and need == 5:
+                need = 5 + struct.unpack("!H", data[3:5])[0]
+    except OSError as exc:
+        return data, False, exc
+    return data, len(data) >= 5 and len(data) >= need, None
 
 
 def _send_client_hello(
@@ -596,6 +596,8 @@ def _send_client_hello(
     ``silent`` is reserved for a ClientHello that was delivered and never
     answered. Failing to connect, or failing before TLS starts, is ``unreachable``.
     ``ending`` says how a silent attempt ended: a timeout, a reset, or a close.
+    A reply that stops partway through its first record is ``fragmented``: something
+    answered and was cut off, which points somewhere else than a reply that never came.
     """
     try:
         sock = _open_socket(host, port, timeout, addresses)
@@ -610,9 +612,14 @@ def _send_client_hello(
             return _HelloReply("unreachable", error=str(exc) or type(exc).__name__, ending="unreachable")
         try:
             conn.sendall(hello)
-            raw = _recv_tls_record(conn)
         except OSError as exc:  # includes timeouts, resets and broken pipes
             return _HelloReply("silent", error=str(exc) or type(exc).__name__, ending=_ending_of(exc))
+        raw, whole, exc = _read_reply(conn)
+    if raw and not whole:
+        how = f", then {_ending_of(exc)}" if exc is not None else ", then closed"
+        return _HelloReply("silent", error=f"reply cut off after {len(raw)} bytes{how}", ending="fragmented")
+    if exc is not None:
+        return _HelloReply("silent", error=str(exc) or type(exc).__name__, ending=_ending_of(exc))
     if not raw:
         return _HelloReply("silent", error="connection closed without a reply", ending="closed")
     return _parse_hello_reply(raw)

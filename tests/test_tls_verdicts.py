@@ -33,6 +33,7 @@ ALERT = "alert"
 CLOSE = "close"
 RESET = "reset"
 SILENT = "silent"
+FRAGMENT = "fragment"  # the first bytes of a ServerHello, then a close
 
 
 class _Offer(list):
@@ -102,9 +103,11 @@ def _server(answer: Callable[[list[int], int], Reply]) -> Iterator[tuple[int, li
                     continue
                 if reply == RESET:  # an RST instead of a FIN
                     conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                elif reply == FRAGMENT:
+                    conn.sendall(_server_hello(X25519)[:20])
                 elif isinstance(reply, tuple):
                     conn.sendall(b"\x15\x03\x03\x00\x02\x02" + bytes([reply[1]]))
-                elif reply not in (CLOSE, RESET):
+                elif reply not in (CLOSE, RESET, FRAGMENT):
                     assert reply is None or isinstance(reply, int)
                     conn.sendall(_server_hello(reply))
                 conn.close()
@@ -252,7 +255,10 @@ def test_a_sequence_that_does_not_add_up_is_unknown_and_unresolved():
     assert (result.status, result.middlebox_drop, result.intolerance) == ("unknown", False, "unresolved")
 
 
-@pytest.mark.parametrize(("reply", "ending"), [(SILENT, "timeout"), (RESET, "reset"), (CLOSE, "closed")])
+@pytest.mark.parametrize(
+    ("reply", "ending"),
+    [(SILENT, "timeout"), (RESET, "reset"), (CLOSE, "closed"), (FRAGMENT, "fragmented")],
+)
 def test_how_each_attempt_ended_is_recorded(reply, ending):
     result, _ = _probe(lambda _offered, _n, reply=reply: reply, timeout=0.3)
     assert result.status == "unknown"
@@ -500,3 +506,9 @@ def test_a_server_that_sends_one_byte_at_a_time_cannot_hold_a_probe(opening, pro
         listener.close()
     assert time.monotonic() - started < 5
     assert result.error
+
+
+def test_a_reply_cut_off_partway_says_how_many_bytes_came():
+    result, _ = _probe(lambda _offered, _n: FRAGMENT, timeout=0.3)
+    assert result.status == "unknown"
+    assert "cut off after 20 bytes" in (result.error or "")

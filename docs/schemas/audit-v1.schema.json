@@ -59,6 +59,10 @@
           "description": "Only when set: old signatures are renewed before they weaken",
           "type": "boolean"
         },
+        "vantage": {
+          "description": "Only with --vantage: the network the probes ran from",
+          "type": "string"
+        },
         "scanned_paths": { "type": "array", "items": { "type": "string" } }
       }
     },

@@ -54,6 +54,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (`middlebox_cause: mlkem`). `probe_attempts` lists every hello sent and whether it ended in a timeout, a reset
   or a close. Over QUIC the cause is `unresolved`. Thanks to Hamza Shah and Seunghyun Kim (Blockwave Labs) for
   this review on the NIST pqc-forum.
+- **A reply cut off partway is recorded as `fragmented`**, not as a timeout or a close. Something answered and
+  was interrupted, which points somewhere else than no answer at all.
+- **`pqaudit compare-vantage`** lines up TLS probes of the same endpoints from reports taken on different
+  networks (named with the new `audit --vantage`). It tells a box on one path (`path`) from the endpoint or
+  something every path crosses (`endpoint`). Suggested by Hamza Shah and Seunghyun Kim.
 
 ## [1.1.0] - 2026-12-23
 

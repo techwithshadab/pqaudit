@@ -56,6 +56,8 @@ class AuditReport:
     # SHA-256 of the rules and classification that produced this report (see evidence.py)
     rules_sha256: str | None = None
     signature_renewal: bool = False
+    # Which network the probes ran from, for comparing reports from several (see vantage.py)
+    vantage: str | None = None
 
     def blocker_summary(self) -> list[dict[str, Any]]:
         return summarize_blockers(self.plan, self.blockers, self.quantum_horizon_years)
@@ -125,6 +127,7 @@ class AuditReport:
                 ),
                 **({"rules_sha256": self.rules_sha256} if self.rules_sha256 else {}),
                 **({"signature_renewal": True} if self.signature_renewal else {}),
+                **({"vantage": self.vantage} if self.vantage else {}),
             },
             "environment": self.environment.to_dict(),
             "tls_probes": [probe.to_dict() for probe in self.tls_probes],

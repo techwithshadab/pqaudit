@@ -27,6 +27,7 @@ from .cbom import CBOM_SPECS, DEFAULT_CBOM_SPEC, render_cbom
 from .classify import classify, list_primitives
 from .config import PQAuditConfig, STARTER_PROFILES, load_config, render_starter_config
 from .evidence import ruleset_digest
+from .vantage import compare_vantage, load_reports, render_vantage_json, render_vantage_text
 from .diff import (
     diff_report_files,
     diff_reports,
@@ -482,6 +483,7 @@ def _run_audit(args: argparse.Namespace) -> int:
         blockers=cfg.blockers,
         rules_sha256=ruleset_digest([*cfg.rules, *args.rules]),
         signature_renewal=bool(args.signature_renewal or cfg.signature_renewal),
+        vantage=args.vantage,
     )
     if policy_id is not None or not cfg.policy.is_empty:
         policy_eval = evaluate_policy(
@@ -537,6 +539,16 @@ def _run_audit(args: argparse.Namespace) -> int:
         return 2
     if _policy_fails(report):
         return 2
+    return 0
+
+
+def _cmd_compare_vantage(args: argparse.Namespace) -> int:
+    try:
+        rows = compare_vantage(load_reports(list(args.reports)))
+    except (OSError, ValueError) as exc:
+        print(f"compare-vantage: {exc}", file=sys.stderr)
+        return 2
+    print(render_vantage_json(rows) if args.format == "json" else render_vantage_text(rows))
     return 0
 
 
@@ -1212,6 +1224,10 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     a.add_argument(
+        "--vantage",
+        help="Name the network the probes run from (e.g. office, cloud-eu), to compare reports with compare-vantage",
+    )
+    a.add_argument(
         "--signature-renewal",
         action="store_true",
         default=None,
@@ -1390,6 +1406,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     pol.add_argument("--format", choices=("text", "json"), default="text", help="Output format")
 
+    cv = sub.add_parser(
+        "compare-vantage",
+        help="Compare TLS probes of the same endpoints from audit reports taken on different networks",
+    )
+    cv.add_argument("reports", nargs="+", help="JSON audit reports, ideally each made with --vantage NAME")
+    cv.add_argument("--format", choices=("text", "json"), default="text", help="Output format")
+
     agg = sub.add_parser(
         "aggregate",
         help="Merge multiple JSON audit snapshots or CBOMs into an org-wide portfolio dashboard",
@@ -1512,6 +1535,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_pcap(args)
     if args.command == "policies":
         return _run_policies(args)
+    if args.command == "compare-vantage":
+        return _cmd_compare_vantage(args)
     if args.command == "aggregate":
         return _run_aggregate(args)
     if args.command == "remediate":

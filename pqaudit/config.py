@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from .policy import CustomPolicyRules
+from .risk import Blocker
 
 
 @dataclass(frozen=True)
@@ -18,12 +19,15 @@ class AssetPolicy:
     data_tier: str = "standard"
     usage_role: str | None = None
     migration_years: float | None = None
+    signature_lifetime_years: float | None = None
 
 
 @dataclass(frozen=True)
 class PQAuditConfig:
     data_lifetime_years: float = 5.0
     quantum_horizon_years: float | None = None
+    signature_lifetime_years: float | None = None
+    blockers: tuple[Blocker, ...] = ()
     paths: tuple[str, ...] = ()
     rules: tuple[str, ...] = ()
     hosts: tuple[str, ...] = ()
@@ -167,6 +171,7 @@ def load_config(path: str | Path) -> PQAuditConfig:
             urole = str(urole_raw).strip().lower() if urole_raw else None
             myears_raw = settings.get("migration_years")
             myears = float(myears_raw) if myears_raw is not None else None
+            slife_raw = settings.get("signature_lifetime_years")
             asset_policies.append(
                 AssetPolicy(
                     pattern=str(pattern),
@@ -174,12 +179,30 @@ def load_config(path: str | Path) -> PQAuditConfig:
                     data_tier=dtier,
                     usage_role=urole,
                     migration_years=myears,
+                    signature_lifetime_years=float(slife_raw) if slife_raw is not None else None,
                 )
             )
         elif isinstance(settings, (int, float)):
             asset_policies.append(
                 AssetPolicy(pattern=str(pattern), data_lifetime_years=float(settings))
             )
+
+    blockers: list[Blocker] = []
+    blockers_raw = data.get("blockers", {}) if isinstance(data.get("blockers"), dict) else {}
+    for name, settings in blockers_raw.items():
+        if not isinstance(settings, dict) or "lead_time_years" not in settings:
+            raise ValueError(f"blocker '{name}' needs lead_time_years")
+        assets = settings.get("assets") or ()
+        blockers.append(
+            Blocker(
+                name=str(name),
+                lead_time_years=float(settings["lead_time_years"]),
+                assets=tuple(str(a) for a in ([assets] if isinstance(assets, str) else assets)),
+                owner=str(settings.get("owner", "")),
+                evidence=str(settings.get("evidence", "")),
+                confidence=str(settings.get("confidence", "assumed")).strip().lower(),
+            )
+        )
 
     fail_on_raw = audit.get("fail_on")
     fail_on = str(fail_on_raw).lower() if fail_on_raw else None
@@ -198,6 +221,10 @@ def load_config(path: str | Path) -> PQAuditConfig:
     return PQAuditConfig(
         data_lifetime_years=float(audit.get("data_lifetime_years", 5.0)),
         quantum_horizon_years=float(horizon) if (horizon := audit.get("quantum_horizon_years")) is not None else None,
+        signature_lifetime_years=(
+            float(slife) if (slife := audit.get("signature_lifetime_years")) is not None else None
+        ),
+        blockers=tuple(blockers),
         paths=tuple(str(p) for p in (audit.get("paths") or ())),
         rules=tuple(str(r) for r in (audit.get("rules") or ())),
         hosts=tuple(str(h) for h in (audit.get("hosts") or ())),

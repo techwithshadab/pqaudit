@@ -294,14 +294,14 @@ def _run_scan(args: argparse.Namespace) -> int:
 
 def _run_audit(args: argparse.Namespace) -> int:
     cfg = PQAuditConfig()
-    if args.config:
-        try:
+    try:
+        if args.config:
             cfg = load_config(args.config)
-        except FileNotFoundError as exc:
-            print(f"audit: {exc}", file=sys.stderr)
-            return 2
-    elif Path("pqaudit.toml").is_file():
-        cfg = load_config("pqaudit.toml")
+        elif Path("pqaudit.toml").is_file():
+            cfg = load_config("pqaudit.toml")
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"audit: {exc}", file=sys.stderr)
+        return 2
 
     try:
         rules = load_rules([*cfg.rules, *args.rules])
@@ -338,6 +338,12 @@ def _run_audit(args: argparse.Namespace) -> int:
 
     if data_lifetime < 0 or horizon < 0:
         print("audit: --data-lifetime and --horizon must be non-negative", file=sys.stderr)
+        return 2
+    signature_lifetime = (
+        args.signature_lifetime if args.signature_lifetime is not None else cfg.signature_lifetime_years
+    )
+    if signature_lifetime is not None and signature_lifetime < 0:
+        print("audit: --signature-lifetime must be non-negative", file=sys.stderr)
         return 2
     fail_on = args.fail_on or cfg.fail_on
 
@@ -448,6 +454,8 @@ def _run_audit(args: argparse.Namespace) -> int:
         org_profile=profile.name,
         target_type=target_type,
         include_test_paths=bool(getattr(args, "include_test_paths", False)),
+        signature_lifetime_years=signature_lifetime,
+        blockers=cfg.blockers,
     )
     if args.min_confidence:
         try:
@@ -468,6 +476,8 @@ def _run_audit(args: argparse.Namespace) -> int:
         suppressed_findings=tuple(suppressed),
         org_profile=profile.name,
         target_type=target_type,
+        signature_lifetime_years=signature_lifetime,
+        blockers=cfg.blockers,
     )
     if policy_id is not None or not cfg.policy.is_empty:
         policy_eval = evaluate_policy(
@@ -1186,6 +1196,16 @@ def main(argv: list[str] | None = None) -> int:
         type=float,
         default=None,
         help="Planning horizon in years (Mosca's Z, default: pqaudit.toml value, or the years left until 2035)",
+    )
+    a.add_argument(
+        "--signature-lifetime",
+        type=float,
+        default=None,
+        help=(
+            "Years a long-term signature must keep verifying (firmware, code signing, roots of trust). "
+            "Used as Mosca's X for signing keys instead of --data-lifetime (default: pqaudit.toml value, "
+            "or the data lifetime)"
+        ),
     )
     _add_rules_option(a)
     a.add_argument("--timeout", type=float, default=5.0, help="TLS probe timeout in seconds")

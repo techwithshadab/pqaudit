@@ -27,6 +27,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 - The install commands in the docs run in CI every week, against what is published.
+- **A Needs Verification queue.** Confidence lowers a finding's score but not its exposure. Findings that would be
+  P0 or P1 if confirmed, but are not high confidence, are listed most exposed first. Each finding carries
+  `exposure_weight` and `needs_verification`.
+- **`--signature-lifetime`**, and `signature_lifetime_years` in `pqaudit.toml`, overall and per asset. Long-term
+  signing keys are timed by how long their signatures must verify, not by how long data must stay secret. Without it
+  nothing changes.
+- **Shared blockers** under `[blockers]` in `pqaudit.toml`: a lead time, the assets it holds up, an owner, evidence
+  and a confidence. The report lists each with its latest start and marks the critical path.
+- Each finding records its Mosca timing: which lifetime it used, its migration time and where that came from (the
+  org profile's default is marked as an assumption), and its slack.
+- Suggested by Hamza Shah on the NIST pqc-forum, with refinements from Seunghyun Kim (Blockwave Labs).
 
 ## [1.1.0] - 2026-12-23
 

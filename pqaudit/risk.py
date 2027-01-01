@@ -5,10 +5,11 @@ What-If Quick Wins simulation (pure Python stdlib).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from enum import Enum
+from fnmatch import fnmatch
 import os
 import re
 from typing import Any
@@ -183,6 +184,26 @@ class OrgProfile:
     @property
     def horizon_reason(self) -> str:
         return PLANNING_REASON if self.fixed_horizon_years is None else f"set by the `{self.name}` profile"
+
+
+@dataclass(frozen=True)
+class Blocker:
+    """Something several assets wait on before they can migrate, such as an HSM firmware release.
+
+    Its lead time is the migration time of every asset it holds up, when that is longer than
+    their own. Declared in pqaudit.toml under `[blockers."name"]`.
+    """
+
+    name: str
+    lead_time_years: float
+    assets: tuple[str, ...]
+    owner: str = ""
+    evidence: str = ""
+    confidence: str = "assumed"
+
+    def holds_up(self, location: str) -> bool:
+        path = location.rsplit(":", 1)[0] if location.rsplit(":", 1)[-1].isdigit() else location
+        return any(fnmatch(location, p) or fnmatch(path, p) or location == p for p in self.assets)
 
 
 ORG_PROFILES: dict[str, OrgProfile] = {
@@ -400,6 +421,17 @@ class RemediationItem:
     confidence_weight: float = 1.0
     caraf_treatment: str = "Schedule Migration"
     migration_safety_note: str = ""
+    # How exposed the asset is, kept apart from how sure the finding is (confidence_weight).
+    exposure_weight: float = 1.0
+    # A finding that would be P0 or P1 if it were confirmed, but is not high confidence.
+    needs_verification: bool = False
+    # Which lifetime Mosca's X was: "confidentiality" (data), "authenticity" (signatures) or "none".
+    timing_basis: str = "none"
+    timing_lifetime_years: float | None = None
+    migration_years: float | None = None
+    migration_time_source: str = ""
+    mosca_slack_years: float | None = None
+    blocker: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -419,6 +451,18 @@ class RemediationItem:
         }
         if self.migration_safety_note:
             payload["migration_safety_note"] = self.migration_safety_note
+        if self.timing_basis != "none":
+            payload["exposure_weight"] = self.exposure_weight
+            payload["needs_verification"] = self.needs_verification
+            payload["timing"] = {
+                "basis": self.timing_basis,
+                "lifetime_years": self.timing_lifetime_years,
+                "migration_years": self.migration_years,
+                "migration_time_source": self.migration_time_source,
+                "slack_years": self.mosca_slack_years,
+            }
+            if self.blocker:
+                payload["timing"]["blocker"] = self.blocker
         return payload
 
 
@@ -837,6 +881,8 @@ def assess_item(
     usage_role: UsageRole | str | None = None,
     migration_years_override: float | None = None,
     include_test_paths: bool = False,
+    signature_lifetime_years: float | None = None,
+    blocker: Blocker | None = None,
 ) -> RemediationItem:
     """Apply Scoring v2 (Mosca timing + CARAF impact + confidence + usage role + qubit tier)."""
     if quantum_horizon_years is None:
@@ -925,12 +971,29 @@ def assess_item(
         )
 
     conf_weight = _CONFIDENCE_WEIGHTS.get(item.confidence.lower(), 1.0)
-    migration_years = (
-        migration_years_override
-        if migration_years_override is not None
-        else effort.migration_years * profile.migration_scale
-    )
-    mosca_exceeded = (effective_lifetime + migration_years) >= quantum_horizon_years
+    if migration_years_override is not None:
+        migration_years = migration_years_override
+        migration_source = "asset policy"
+    else:
+        migration_years = effort.migration_years * profile.migration_scale
+        migration_source = f"`{profile.name}` profile default for {effort.value} effort (an assumption)"
+    if blocker is not None and blocker.lead_time_years > migration_years:
+        migration_years = blocker.lead_time_years
+        migration_source = f"blocker `{blocker.name}` ({blocker.confidence})"
+
+    # Mosca's X depends on what the algorithm protects. Encryption must hold for as long as the
+    # data must stay secret (harvest now, decrypt later). A signature must hold for as long as
+    # anyone relies on verifying it (firmware, code signing, roots of trust): once a quantum
+    # computer exists it can be forged, but a signature checked before then did its job.
+    if role is UsageRole.LONG_TERM_SIGNING and signature_lifetime_years is not None:
+        timing_basis, timing_lifetime = "authenticity", signature_lifetime_years
+    elif role is UsageRole.EPHEMERAL_AUTH:
+        timing_basis, timing_lifetime = "none", 0.0
+    else:
+        timing_basis = "authenticity" if role is UsageRole.LONG_TERM_SIGNING else "confidentiality"
+        timing_lifetime = effective_lifetime
+    mosca_exceeded = (timing_lifetime + migration_years) >= quantum_horizon_years
+    slack = quantum_horizon_years - (timing_lifetime + migration_years)
 
     confidentiality_exposed = (
         finding.exposure is Exposure.BROKEN
@@ -992,6 +1055,11 @@ def assess_item(
         elif item.internet_facing or mosca_exceeded:
             priority = Priority.P1
             reason = f"{finding.primitive} ({qtier.value}) is broken by Shor's algorithm and needs scheduled migration."
+            if mosca_exceeded and timing_basis == "authenticity":
+                reason += (
+                    f" Its signatures must verify for {timing_lifetime:g}y, and {migration_years:g}y of "
+                    f"migration puts that past the {quantum_horizon_years:g}y horizon."
+                )
         else:
             priority = Priority.P2
             reason = f"{finding.primitive} ({qtier.value}) is broken by Shor's algorithm; schedule migration ahead of horizon."
@@ -1011,6 +1079,10 @@ def assess_item(
     else:
         priority = Priority.P2
         reason = "Requires review."
+
+    # Confidence says how sure the finding is, not how exposed the asset is. A finding that
+    # would be urgent if real goes in the verification queue rather than being silently shrunk.
+    needs_verification = priority.rank <= Priority.P1.rank and item.confidence.lower() in ("low", "medium")
 
     # Low-confidence unverified signals (e.g. dormant heuristics) cap at P2 max
     if item.confidence.lower() == "low" and priority.rank < Priority.P2.rank:
@@ -1033,6 +1105,14 @@ def assess_item(
         confidence_weight=conf_weight,
         caraf_treatment=treatment,
         migration_safety_note=safety,
+        exposure_weight=dtier.weight,
+        needs_verification=needs_verification and finding.exposure is not Exposure.ACCEPTABLE,
+        timing_basis=timing_basis,
+        timing_lifetime_years=timing_lifetime,
+        migration_years=round(migration_years, 2),
+        migration_time_source=migration_source,
+        mosca_slack_years=round(slack, 2),
+        blocker=blocker.name if blocker is not None and migration_source.startswith("blocker") else None,
     )
 
 
@@ -1065,6 +1145,8 @@ def build_remediation_plan(
     org_profile: str = "smb",
     target_type: str = "app",
     include_test_paths: bool = False,
+    signature_lifetime_years: float | None = None,
+    blockers: Sequence[Blocker] = (),
 ) -> tuple[RemediationItem, ...]:
     """Score, deduplicate, and rank discovered items from highest priority to lowest."""
     if quantum_horizon_years is None:
@@ -1090,6 +1172,8 @@ def build_remediation_plan(
         dtier = pol.data_tier if pol is not None else "standard"
         urole = pol.usage_role if pol is not None else None
         myears = pol.migration_years if pol is not None else None
+        slife = getattr(pol, "signature_lifetime_years", None) if pol is not None else None
+        waits_on = [b for b in blockers if b.holds_up(item.location)]
         assessed.append(
             assess_item(
                 item,
@@ -1101,6 +1185,8 @@ def build_remediation_plan(
                 data_tier=dtier,
                 usage_role=urole,
                 migration_years_override=myears,
+                signature_lifetime_years=slife if slife is not None else signature_lifetime_years,
+                blocker=max(waits_on, key=lambda b: b.lead_time_years) if waits_on else None,
             )
         )
 
@@ -1658,3 +1744,45 @@ def compute_readiness_score(
     """Compute a 0-100 post-quantum readiness score and A-F grade (or (None, 'N/A') if unverified)."""
     score, grade, _ = _score_plan_core(plan, target_type=target_type)
     return (score, grade)
+
+
+def summarize_blockers(
+    plan: Sequence[RemediationItem], blockers: Sequence[Blocker], quantum_horizon_years: float
+) -> list[dict[str, Any]]:
+    """Each declared blocker with the assets it holds up and the latest year it can start.
+
+    The latest start is the horizon less the longest lifetime among its dependents and its lead
+    time: after that, at least one dependent misses Mosca's inequality however fast the rest goes.
+    The blocker with the earliest latest start is the critical path.
+    """
+    rows: list[dict[str, Any]] = []
+    for blocker in blockers:
+        deps = [
+            e for e in plan
+            if e.priority is not Priority.OK and e.timing_lifetime_years is not None and blocker.holds_up(e.item.location)
+        ]
+        longest = max((e.timing_lifetime_years or 0.0 for e in deps), default=0.0)
+        latest_start = round(quantum_horizon_years - longest - blocker.lead_time_years, 2)
+        rows.append({
+            "name": blocker.name,
+            "owner": blocker.owner,
+            "evidence": blocker.evidence,
+            "confidence": blocker.confidence,
+            "lead_time_years": blocker.lead_time_years,
+            "dependents": len(deps),
+            "dependents_past_horizon": sum(1 for e in deps if (e.mosca_slack_years or 0.0) < 0),
+            "latest_start_years": latest_start if deps else None,
+            "critical_path": False,
+        })
+    live = [r for r in rows if r["latest_start_years"] is not None]
+    if live:
+        min(live, key=lambda r: (r["latest_start_years"], -r["dependents"]))["critical_path"] = True
+    return rows
+
+
+def verification_queue(plan: Sequence[RemediationItem]) -> list[RemediationItem]:
+    """Findings that would be P0 or P1 if confirmed, most exposed first."""
+    return sorted(
+        (e for e in plan if e.needs_verification),
+        key=lambda e: (-e.exposure_weight, 0 if e.item.internet_facing else 1, e.item.location.lower()),
+    )

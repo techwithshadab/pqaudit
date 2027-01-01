@@ -45,6 +45,11 @@
         "data_lifetime_years": { "type": "number", "minimum": 0 },
         "quantum_horizon_years": { "type": "number", "minimum": 0 },
         "quantum_horizon_reason": { "type": "string" },
+        "signature_lifetime_years": {
+          "description": "Mosca's X for long-term signing keys, when set apart from the data lifetime",
+          "type": "number",
+          "minimum": 0
+        },
         "scanned_paths": { "type": "array", "items": { "type": "string" } }
       }
     },
@@ -105,7 +110,63 @@
           "discovery": {
             "type": "object",
             "required": ["source", "location", "primitive", "detail", "internet_facing", "finding"]
+          },
+          "exposure_weight": {
+            "description": "How exposed the asset is (its data tier weight), not reduced by confidence",
+            "type": "number"
+          },
+          "needs_verification": {
+            "description": "Would be P0 or P1 if confirmed, but is not high confidence",
+            "type": "boolean"
+          },
+          "timing": {
+            "description": "Mosca's inequality for this finding: lifetime + migration against the horizon",
+            "type": "object",
+            "required": ["basis", "lifetime_years", "migration_years", "migration_time_source", "slack_years"],
+            "properties": {
+              "basis": { "type": "string", "enum": ["confidentiality", "authenticity", "none"] },
+              "lifetime_years": { "type": "number" },
+              "migration_years": { "type": "number" },
+              "migration_time_source": { "type": "string" },
+              "slack_years": { "description": "Negative when the inequality is not met", "type": "number" },
+              "blocker": { "type": "string" }
+            }
           }
+        }
+      }
+    },
+    "verification_queue": {
+      "description": "Findings that would be P0 or P1 if confirmed, most exposed first",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["location", "primitive", "priority", "confidence"],
+        "properties": {
+          "location": { "type": "string" },
+          "primitive": { "type": "string" },
+          "priority": { "type": "string", "enum": ["P0", "P1", "P2", "P3", "OK"] },
+          "confidence": { "type": "string" },
+          "exposure_weight": { "type": "number" },
+          "internet_facing": { "type": "boolean" }
+        }
+      }
+    },
+    "blockers": {
+      "description": "Only with [blockers] in pqaudit.toml: each blocker, what it holds up and its latest start",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "lead_time_years", "dependents", "latest_start_years", "critical_path"],
+        "properties": {
+          "name": { "type": "string" },
+          "owner": { "type": "string" },
+          "evidence": { "type": "string" },
+          "confidence": { "type": "string" },
+          "lead_time_years": { "type": "number", "minimum": 0 },
+          "dependents": { "type": "integer", "minimum": 0 },
+          "dependents_past_horizon": { "type": "integer", "minimum": 0 },
+          "latest_start_years": { "type": ["number", "null"] },
+          "critical_path": { "type": "boolean" }
         }
       }
     },

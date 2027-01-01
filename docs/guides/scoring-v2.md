@@ -43,6 +43,28 @@
 - Orders urgency by cryptanalytic resource thresholds: `T0_classical` (broken today) > `T1_shor_ecc_rsa2048` (`secp256k1`, `P-256`, `RSA-2048` under Gidney 2025 <1M physical qubits) > `T2_shor_large` (`RSA-4096`, `P-384`) > `T3_grover` (`AES-128`) > `T4_pqc_safe`.
 - **Dan Boneh Migration Safety Guardrail**: draft/broken PQC (`Kyber-512` draft00, `SIKE`, `Rainbow`) never receives the `+8` PQC credit and triggers a Migration Safety Warning; finalized hybrid KEM (`X25519MLKEM768`) earns full credit.
 
+### Confidence Is Not Exposure
+
+Confidence says how sure pqaudit is that a finding is real. Exposure says how bad it would
+be. The score multiplies them, so a low-confidence finding on a critical asset costs few
+points. It is not hidden, though: every finding that would be `P0` or `P1` if confirmed,
+but is not high confidence, goes in a **Needs Verification** queue, most exposed first.
+Each finding also carries `exposure_weight` (its data tier), which confidence does not reduce.
+
+### Confidentiality and Authenticity Timing
+
+Each finding records which lifetime Mosca's X was (`timing.basis`): `confidentiality` for
+encryption and key exchange, `authenticity` for long-term signing. Set the signature lifetime
+with `--signature-lifetime`; see the [configuration guide](configuration.md#signature-lifetime).
+The finding also records its migration time, where that came from, and its slack: the horizon
+less lifetime and migration. Negative slack means the inequality is already lost.
+
+### Shared Blockers
+
+Declare what several assets wait on, with a lead time, owner and evidence, under
+`[blockers]` in `pqaudit.toml`. The report gives each blocker's latest start and marks the
+critical path. See the [configuration guide](configuration.md#blockers).
+
 ---
 
 ### Test Material Is Not Production Debt

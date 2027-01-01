@@ -17,6 +17,7 @@ pqaudit init --profile clinic
 [audit]
 data_lifetime_years = 10
 # quantum_horizon_years = 10           # default: the years left until 2035 (NIST IR 8547)
+# signature_lifetime_years = 15        # how long signatures must keep verifying (default: data_lifetime_years)
 paths = ["src", "infra"]
 rules = ["our-rules.json"]             # detection rules of your own, see the rule file guide
 hosts = ["api.example.com:443", "smtp://mail.example.com:587"]
@@ -49,7 +50,39 @@ usage_role = "ephemeral_auth"
 [assets."vendor/hsm/**"]
 data_lifetime_years = 15
 migration_years = 3.5                  # Override third-party vendor migration timeline (Mosca Y)
+
+[assets."firmware/**"]
+signature_lifetime_years = 20          # devices in the field verify these signatures for 20 years
+
+# Shared blockers: things several assets wait on before they can migrate
+[blockers."hsm-firmware"]
+lead_time_years = 4                    # required; becomes Mosca's Y for every asset it holds up, if longer
+assets = ["vendor/hsm/**", "keys/**"]
+owner = "platform team"
+evidence = "vendor roadmap, Q3 review"
+confidence = "vendor-quoted"           # free text; the default is "assumed"
 ```
+
+### Signature lifetime
+
+Encryption and signatures fail differently against a quantum computer. Encrypted traffic
+recorded today can be decrypted later, so it must hold for as long as the data must stay
+secret. A signature only has to hold for as long as anyone relies on verifying it: firmware
+images, code signing and roots of trust can be verified for decades, a TLS handshake for a
+second. `--signature-lifetime` or `signature_lifetime_years` sets Mosca's X for long-term
+signing keys. Without it, they use the data lifetime, as before.
+
+### Blockers
+
+Assets that wait on the same thing share its lead time. An HSM that cannot do ML-DSA until a
+firmware release holds up every key in it, whatever each key's own migration effort. A
+finding a blocker holds up takes the blocker's lead time as its migration time when that is
+longer. Every finding says where its migration time came from: an asset policy, a blocker,
+or the org profile's default, which is marked as an assumption.
+
+The report lists each blocker with the findings it holds up and its latest start: the
+horizon less the longest lifetime among those findings and the lead time. The blocker with
+the earliest latest start is the critical path. Blockers are declared, not inferred.
 
 ---
 

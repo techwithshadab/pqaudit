@@ -14,6 +14,7 @@
 | `verify-fix` | Check that a fix worked: scan the changed file or probe the server again |
 | `check-rules` | Run the detection rules of a JSON file on their own examples |
 | `aggregate` | Merge JSON audit reports & CBOMs into an org-wide portfolio dashboard |
+| `compare-vantage` | Compare TLS probes of the same endpoints taken from different networks |
 | `diff` | Compare baseline vs. current JSON snapshots with Readiness/Agility/Maturity deltas |
 | `enrich-sbom` | Ingest a CycloneDX or SPDX SBOM JSON and output an enriched CycloneDX CBOM |
 | `init` | Generate a sector-tailored `pqaudit.toml` starter configuration |
@@ -163,6 +164,27 @@ pqaudit aggregate ./org-reports/ --format html --output org-dashboard.html
 # Compare against a prior quarter portfolio snapshot for burn-down trends
 pqaudit aggregate ./q2-reports/ --baseline q1-portfolio.json --format markdown
 ```
+
+## `pqaudit compare-vantage`
+
+One probe sees one path. Probe the same hosts from two networks, name each with `--vantage`,
+and compare:
+
+```bash
+pqaudit audit --no-env --host api.example.com --vantage office --format json --output office.json
+pqaudit audit --no-env --host api.example.com --vantage cloud-eu --format json --output cloud.json
+pqaudit compare-vantage office.json cloud.json
+```
+
+Each endpoint gets a verdict:
+
+| Verdict | What the probes saw | What it means |
+|---|---|---|
+| `path` | Dropped from some networks, negotiated from others | A box on those paths, not the endpoint |
+| `endpoint` | Dropped from every network | The endpoint, or something in front of it that every path crosses |
+| `consistent` | The same status everywhere | Nothing path-dependent |
+| `inconclusive` | Disagreement that fits neither | Probe again, or from a third network |
+| `single` | Probed from one network only | Nothing to compare |
 
 ## `pqaudit mcp`
 

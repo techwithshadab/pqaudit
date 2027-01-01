@@ -31,7 +31,15 @@ HANDSHAKE_FAILURE, PROTOCOL_VERSION = 40, 70
 
 ALERT = "alert"
 CLOSE = "close"
+RESET = "reset"
 SILENT = "silent"
+FRAGMENT = "fragment"  # the first bytes of a ServerHello, then a close
+
+
+class _Offer(list):
+    """The groups one ClientHello offered, and the length of its record."""
+
+    size = 0
 
 
 def _offered_groups(record: bytes) -> list[int]:
@@ -85,15 +93,21 @@ def _server(answer: Callable[[list[int], int], Reply]) -> Iterator[tuple[int, li
                     conn.close()
                     continue
                 size = struct.unpack("!H", header[3:5])[0]
-                offered = _offered_groups(header + conn.recv(size, socket.MSG_WAITALL))
+                record = header + conn.recv(size, socket.MSG_WAITALL)
+                offered = _Offer(_offered_groups(record))
+                offered.size = len(record)
                 seen.append(offered)
                 reply = answer(offered, len(seen))
                 if reply == SILENT:
                     held.append(conn)
                     continue
-                if isinstance(reply, tuple):
+                if reply == RESET:  # an RST instead of a FIN
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                elif reply == FRAGMENT:
+                    conn.sendall(_server_hello(X25519)[:20])
+                elif isinstance(reply, tuple):
                     conn.sendall(b"\x15\x03\x03\x00\x02\x02" + bytes([reply[1]]))
-                elif reply != CLOSE:
+                elif reply not in (CLOSE, RESET, FRAGMENT):
                     assert reply is None or isinstance(reply, int)
                     conn.sendall(_server_hello(reply))
                 conn.close()
@@ -178,7 +192,7 @@ def test_middlebox_drop_needs_a_small_hello_that_gets_through():
     result, connections = _probe(drops_large_hello, timeout=0.3)
     assert (result.status, result.middlebox_drop) == ("blocked", True)
     assert result.negotiated_group == "X25519"
-    assert connections == 3  # large, small, large again
+    assert connections == 4  # hybrid, small classical, same-size classical, hybrid again
     with _server(drops_large_hello) as (port, _seen):
         assert tls.probe_tls13_hybrid_group("127.0.0.1", port, timeout=0.3) == (None, True)
 
@@ -193,6 +207,100 @@ def test_one_lost_connection_is_not_a_middlebox_drop():
 def test_a_server_that_never_answers_is_unknown_and_not_a_middlebox_drop():
     result, _ = _probe(lambda _offered, _n: SILENT, timeout=0.3)
     assert (result.status, result.middlebox_drop) == ("unknown", False)
+
+
+def test_a_path_that_drops_every_large_hello_is_size_intolerance():
+    def drops_long_records(offered: _Offer, _n: int) -> Reply:
+        return SILENT if offered.size > 1000 else X25519
+
+    result, connections = _probe(drops_long_records, timeout=0.3)
+    assert (result.status, result.middlebox_drop, result.intolerance) == ("blocked", True, "size")
+    assert result.attempts == (
+        ("hybrid", "timeout"),
+        ("classical", "reply"),
+        ("classical-padded", "timeout"),
+        ("hybrid-repeat", "timeout"),
+    )
+    assert connections == 4
+
+
+def test_a_box_that_drops_the_ml_kem_share_but_not_the_size_is_ml_kem_intolerance():
+    sizes: list[int] = []
+
+    def drops_hybrid_groups(offered: _Offer, _n: int) -> Reply:
+        sizes.append(offered.size)
+        return SILENT if HYBRID in offered else X25519
+
+    result, _ = _probe(drops_hybrid_groups, timeout=0.3)
+    assert (result.status, result.middlebox_drop, result.intolerance) == ("blocked", True, "mlkem")
+    assert [label for label, _ in result.attempts] == ["hybrid", "classical", "classical-padded", "hybrid-repeat"]
+    assert result.attempts[2] == ("classical-padded", "reply")
+    hybrid, small, padded, _again = sizes
+    assert padded == hybrid > small
+
+
+def test_a_hybrid_hello_lost_once_and_then_answered_is_negotiated():
+    result, _ = _probe(
+        lambda offered, n: SILENT if n == 1 else (HYBRID if HYBRID in offered else X25519), timeout=0.3
+    )
+    assert (result.status, result.negotiated_group) == ("negotiated", "X25519MLKEM768")
+    assert (result.middlebox_drop, result.intolerance) == (False, None)
+    assert result.attempts[-1] == ("hybrid-repeat", "reply")
+
+
+def test_a_sequence_that_does_not_add_up_is_unknown_and_unresolved():
+    # The same-size classical hello is lost, yet the hybrid one is then answered
+    # with a classical group: neither cause fits.
+    result, _ = _probe(lambda _offered, n: SILENT if n in (1, 3) else X25519, timeout=0.3)
+    assert (result.status, result.middlebox_drop, result.intolerance) == ("unknown", False, "unresolved")
+
+
+@pytest.mark.parametrize(
+    ("reply", "ending"),
+    [(SILENT, "timeout"), (RESET, "reset"), (CLOSE, "closed"), (FRAGMENT, "fragmented")],
+)
+def test_how_each_attempt_ended_is_recorded(reply, ending):
+    result, _ = _probe(lambda _offered, _n, reply=reply: reply, timeout=0.3)
+    assert result.status == "unknown"
+    assert result.attempts == (("hybrid", ending), ("classical", ending))
+
+
+def test_answers_and_alerts_are_recorded_as_endings_too():
+    result, _ = _probe(_picks(X25519, otherwise=(ALERT, HANDSHAKE_FAILURE)))
+    assert result.attempts == (("hybrid", "reply"), ("pq-only", "alert"))
+
+
+def _extensions(record: bytes) -> list[tuple[int, bytes]]:
+    body = record[5 + 4 :]
+    pos = 2 + 32
+    pos += 1 + body[pos]
+    pos += 2 + struct.unpack("!H", body[pos : pos + 2])[0]
+    pos += 1 + body[pos]
+    end = pos + 2 + struct.unpack("!H", body[pos : pos + 2])[0]
+    pos += 2
+    found = []
+    while pos < end:
+        ext, length = struct.unpack("!HH", body[pos : pos + 4])
+        found.append((ext, body[pos + 4 : pos + 4 + length]))
+        pos += 4 + length
+    assert pos == end == len(body)
+    return found
+
+
+def test_a_padded_classical_hello_is_as_long_as_the_hybrid_one_and_otherwise_the_same():
+    hybrid = tls.build_tls13_client_hello("example.com")
+    plain = tls.build_tls13_client_hello("example.com", offer_hybrid_pqc=False)
+    padded = tls.build_tls13_client_hello("example.com", offer_hybrid_pqc=False, pad_to=len(hybrid))
+    assert len(padded) == len(hybrid) > len(plain) + 1000
+    assert struct.unpack("!H", padded[3:5])[0] == len(padded) - 5
+    assert int.from_bytes(padded[6:9], "big") == len(padded) - 9
+    *same, (kind, filler) = _extensions(padded)
+    assert same == _extensions(plain)
+    assert kind == 0x0015 and filler == bytes(len(filler))
+    suites = slice(9 + 2 + 32 + 1 + 32, 9 + 2 + 32 + 1 + 32 + 2 + 12)
+    assert padded[suites] == plain[suites]  # the same cipher suites, after a session id of the same length
+    assert tls.build_tls13_client_hello("example.com", offer_hybrid_pqc=False, pad_to=100)[5:6] == b"\x01"
+    assert len(tls.build_tls13_client_hello("example.com", offer_hybrid_pqc=False, pad_to=100)) == len(plain)
 
 
 def test_unreachable_host_is_an_error_after_one_attempt(monkeypatch):
@@ -211,7 +319,7 @@ def test_host_names_that_cannot_be_encoded_are_an_error_and_not_a_crash():
     assert probe.error and "host name" in probe.error
 
 
-def _endpoint(answer, monkeypatch, library=None) -> tls.TLSProbeResult:
+def _endpoint(answer, monkeypatch, library=None, timeout: float = 2.0) -> tls.TLSProbeResult:
     """Full endpoint probe where the local TLS library behaves as `library` says."""
 
     def refuse(*_args, **_kwargs):
@@ -219,7 +327,7 @@ def _endpoint(answer, monkeypatch, library=None) -> tls.TLSProbeResult:
 
     monkeypatch.setattr(tls, "_library_handshake", library or refuse)
     with _server(answer) as (port, _seen):
-        return tls.probe_tls_endpoint("127.0.0.1", port, timeout=2.0)
+        return tls.probe_tls_endpoint("127.0.0.1", port, timeout=timeout)
 
 
 def test_verdict_survives_when_the_local_tls_library_cannot_connect(monkeypatch):
@@ -231,6 +339,27 @@ def test_verdict_survives_when_the_local_tls_library_cannot_connect(monkeypatch)
     assert fails_pq_kex_policy(tls_probes=(probe,), require_mlkem=True) is False
     primitives = {i.finding.primitive for i in tls.discoveries_from_tls_probe(probe)}
     assert "ML-KEM-1024 (FIPS 203)" in primitives
+
+
+@pytest.mark.parametrize(
+    ("drops", "cause", "says"),
+    [
+        (lambda offered: offered.size > 1000, "size", "a same-size classical hello was also dropped"),
+        (lambda offered: HYBRID in offered, "mlkem", "although a same-size classical one gets through"),
+    ],
+    ids=["size", "mlkem"],
+)
+def test_the_warning_names_the_cause_and_how_the_hybrid_hellos_ended(monkeypatch, drops, cause, says):
+    probe = _endpoint(lambda offered, _n: SILENT if drops(offered) else X25519, monkeypatch, timeout=0.3)
+    assert (probe.pq_status, probe.middlebox_intolerance, probe.middlebox_cause) == ("blocked", True, cause)
+    text = tls.describe_tls_probe(probe)
+    assert says in text and "the hybrid attempts ended in: timeout, timeout" in text
+    assert "one vantage point" in text and "another network" in text
+    details = [i.detail for i in tls.discoveries_from_tls_probe(probe)]
+    assert any(says in d and "middlebox" in d for d in details)
+    data = probe.to_dict()
+    assert data["middlebox_cause"] == cause and data["middlebox_intolerance"] is True
+    assert [a["label"] for a in data["probe_attempts"]] == ["hybrid", "classical", "classical-padded", "hybrid-repeat"]
 
 
 def test_nothing_learned_is_still_an_error(monkeypatch):
@@ -377,3 +506,9 @@ def test_a_server_that_sends_one_byte_at_a_time_cannot_hold_a_probe(opening, pro
         listener.close()
     assert time.monotonic() - started < 5
     assert result.error
+
+
+def test_a_reply_cut_off_partway_says_how_many_bytes_came():
+    result, _ = _probe(lambda _offered, _n: FRAGMENT, timeout=0.3)
+    assert result.status == "unknown"
+    assert "cut off after 20 bytes" in (result.error or "")

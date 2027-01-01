@@ -10,7 +10,8 @@
 
 1. **Post-Quantum Readiness Score (`0-100` / `A-F`, or `N/A`)**:
    - **Never lies on empty scans:** if 0 cryptographic assets are discovered, `pqaudit` returns `score: null` and `grade: "N/A"` (`Unverified`), never a false `100/100 (Grade A)`.
-   - Scores by distinct `(priority, primitive)` classes with per-tier caps (`P0` max `-55`, `P1` max `-40`, `P2` max `-15`, `P3` max `-6`, breadth max `-10`) plus `+8` PQC adoption credit (unlocked when `P0 == 0` and finalized NIST PQC/hybrid is detected). An algorithm that costs points at `P1` is not charged again for its less urgent uses.
+   - Scores by distinct `(priority, primitive)` classes with per-tier caps (`P0` max `-55`, `P1` max `-40`, `P2` max `-15`, `P3` max `-6`, breadth max `-10`) plus `+8` PQC adoption credit (unlocked when `P0 == 0` and finalized NIST PQC/hybrid is detected outside test material). Each tier charges its own classes: RSA key exchange at `P1` and RSA signing at `P2` are two migrations (to ML-KEM and to ML-DSA), and both cost points.
+   - Within a tier, the heaviest class is charged the first, larger unit. Adding a finding never raises the score; `tests/test_scoring_invariants.py` checks that on thousands of random inventories.
 2. **Crypto-Agility Score (`0-100` / `A-F`, or `N/A`)**:
    - Measures rotation readiness across hardcoded code crypto, static public-key pinning (`Public-Key-Pins` / `pin-sha256`), primitive sprawl, long-lived/unmanaged certs (`>365d`), missing hybrid TLS/SSH transport, middlebox ML-KEM drops, and static/long-lived Non-Human Identities.
 3. **Audit Coverage (`unverified` | `partial` | `comprehensive`)**:
@@ -42,6 +43,30 @@
 - Orders urgency by cryptanalytic resource thresholds: `T0_classical` (broken today) > `T1_shor_ecc_rsa2048` (`secp256k1`, `P-256`, `RSA-2048` under Gidney 2025 <1M physical qubits) > `T2_shor_large` (`RSA-4096`, `P-384`) > `T3_grover` (`AES-128`) > `T4_pqc_safe`.
 - **Dan Boneh Migration Safety Guardrail**: draft/broken PQC (`Kyber-512` draft00, `SIKE`, `Rainbow`) never receives the `+8` PQC credit and triggers a Migration Safety Warning; finalized hybrid KEM (`X25519MLKEM768`) earns full credit.
 
+### Confidence Is Not Exposure
+
+Confidence says how sure pqaudit is that a finding is real. Exposure says how bad it would
+be. The score multiplies them, so a low-confidence finding on a critical asset costs few
+points. It is not hidden, though: every finding that would be `P0` or `P1` if confirmed,
+but is not high confidence, goes in a **Needs Verification** queue, most exposed first.
+Each finding also carries `exposure_weight` (its data tier), which confidence does not reduce.
+
+### Confidentiality and Authenticity Timing
+
+Each finding records which lifetime Mosca's X was (`timing.basis`): `confidentiality` for
+encryption and key exchange, `authenticity` for long-term signing. Set the signature lifetime
+with `--signature-lifetime`; see the [configuration guide](configuration.md#signature-lifetime).
+Signatures that are re-timestamped or re-signed before they weaken can say so with
+`--signature-renewal`; see [signature renewal](configuration.md#signature-renewal).
+The finding also records its migration time, where that came from, and its slack: the horizon
+less lifetime and migration. Negative slack means the inequality is already lost.
+
+### Shared Blockers
+
+Declare what several assets wait on, with a lead time, owner and evidence, under
+`[blockers]` in `pqaudit.toml`. The report gives each blocker's latest start and marks the
+critical path. See the [configuration guide](configuration.md#blockers).
+
 ---
 
 ### Test Material Is Not Production Debt
@@ -60,7 +85,7 @@ line in the Score Waterfall rather than silently dropped:
   0   320 finding(s) in test, fixture or documentation paths   [excluded]
 ```
 
-Score them anyway with `--include-test-paths`.
+Score them anyway with `--include-test-paths`. Test material costs nothing, and it earns nothing either: post-quantum algorithms found only there do not unlock the `+8` credit or raise the maturity level. The same goes for capability that is not use: the Python and OpenSSL pqaudit runs under, and library versions found in binaries, are inventoried but are not evidence that anything is deployed.
 
 ### One Finding, Four Meanings
 
@@ -84,7 +109,7 @@ under the application rubric the same repository scores 40/100 (D).
 ## Explainability: Score Waterfall, What-If Quick Wins & Persona Views
 
 - **Score Waterfall**: every report prints the exact point-by-point deduction/credit ledger.
-- **What-If Quick Wins Simulator**: simulates removing each actionable risk class and ranks fixes by **points recovered per engineering day**.
+- **What-If Quick Wins Simulator**: simulates retiring each actionable risk class and ranks fixes by **points recovered per engineering day**. The gain is for the whole class, so the effort shown is the whole class too: the hardest of its fixes, with every fix's days counted in the ranking.
 - **Persona Views (`--view`)**:
   - `developer` *(default)*: full waterfall, quick wins, and file:line remediation plan with CARAF treatments.
   - `executive`: concise 1-page summary without verbose line dumps.

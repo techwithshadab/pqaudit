@@ -38,8 +38,8 @@ independent cryptographic review, reproducible audits, and transparent risk comm
 
 ### Mosca's Theorem + CARAF Weighting
 For each discovered asset:
-- **X (`data_lifetime_years`)**: confidentiality shelf life (default `5`y, calibrated by `--org-profile` or per-asset in `pqaudit.toml`).
-- **Y (`migration_years`)**: effort (`0.25`y Low, `0.75`y Medium, `1.5`y High) scaled by `--org-profile` (`0.35x` startup to `3.0x` gov-defense) or overridden per asset in `pqaudit.toml`.
+- **X (`data_lifetime_years`)**: confidentiality shelf life (default `5`y, calibrated by `--org-profile` or per-asset in `pqaudit.toml`). For long-term signing keys X is how long signatures must keep verifying, when `--signature-lifetime` or `signature_lifetime_years` sets it.
+- **Y (`migration_years`)**: effort (`0.25`y Low, `0.75`y Medium, `1.5`y High) scaled by `--org-profile` (`0.35x` startup to `3.0x` gov-defense), overridden per asset in `pqaudit.toml`, or raised to the lead time of a declared blocker that holds the asset up. Every finding records which of these it was.
 - **Z (`quantum_horizon_years`)**: the planning horizon. Nobody can say when a quantum computer will break RSA, but NIST has said when it stops allowing it. The default is therefore the whole years left until 2035, the last year in which NIST IR 8547 allows RSA, elliptic curves and Diffie-Hellman (9 in 2026). `--horizon`, `pqaudit.toml` and `--org-profile` override it, and every report prints the number with its reason. `SOURCE_DATE_EPOCH` fixes the date for reproducible reports.
 
 An asset is marked **`hndl_at_risk = True`** only when:

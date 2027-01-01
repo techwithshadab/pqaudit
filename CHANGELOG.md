@@ -11,9 +11,54 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `brew install techwithshadab/pqaudit/pqaudit`. The formula was also still at 1.0.2.
 - The README's command for checking the attestation of an install gave `gh` a folder, and it needs a file.
 - The description of the MCP tool `audit_path` still said 11 languages and 6 server configs. It is 12 and 7.
+- **Adding a finding could raise the readiness score.** Within a priority tier, the class with the most findings took
+  the larger first deduction, at its own weight. Two more medium-confidence ECDH findings beside two RSA ones took the
+  score from 83 to 85. The heaviest class now takes that unit. Reported by Raymond Chang on the NIST pqc-forum.
+- **ML-KEM and ML-DSA in test fixtures counted as deployed.** They earned the +8 adoption credit and raised the
+  maturity level from L2 to L4, while production RSA was unchanged. Test material now earns nothing, as it already
+  cost nothing. Reported by Raymond Chang.
+- **A quick win promised a gain for the effort of its cheapest fix.** The gain is for retiring the whole class, and
+  fixing only the cheap member gained nothing. The effort shown is now the class's hardest fix, and the ranking counts
+  every fix's days. Reported by Raymond Chang.
+- **An algorithm at P1 was not charged for its P2 uses.** When the P1 cap had already left that class at 0, a new
+  P1 finding cancelled the P2 charge and raised the score. Each tier now charges its own classes: RSA key exchange
+  and RSA signing are two migrations, to ML-KEM and to ML-DSA. Some scores drop by up to 5 points. Reported by Raymond
+  Chang; Hamza Shah made the case for keeping the two migrations apart.
+- **The scanning machine's own OpenSSL counted as the project's.** An OpenSSL 3.5 under pqaudit can do ML-KEM,
+  and that alone earned the +8 credit and maturity L3 for a project with no post-quantum code. What pqaudit's
+  runtime can do is now inventoried but earns nothing. Found by Seunghyun Kim (Blockwave Labs).
 
 ### Added
 - The install commands in the docs run in CI every week, against what is published.
+- **A Needs Verification queue.** Confidence lowers a finding's score but not its exposure. Findings that would be
+  P0 or P1 if confirmed, but are not high confidence, are listed most exposed first. Each finding carries
+  `exposure_weight` and `needs_verification`.
+- **`--signature-lifetime`**, and `signature_lifetime_years` in `pqaudit.toml`, overall and per asset. Long-term
+  signing keys are timed by how long their signatures must verify, not by how long data must stay secret. Without it
+  nothing changes.
+- **`--signature-renewal`**, and `signature_renewal` overall or per asset. Long-term signatures that are
+  re-timestamped or re-signed before they weaken (RFC 3161, RFC 4998, ETSI EN 319 102-1) are timed by the
+  migration alone. Suggested by Seunghyun Kim.
+- **Shared blockers** under `[blockers]` in `pqaudit.toml`: a lead time, the assets it holds up, an owner, evidence
+  and a confidence. The report lists each with its latest start and marks the critical path.
+- Each finding records its Mosca timing: which lifetime it used, its migration time and where that came from (the
+  org profile's default is marked as an assumption), and its slack.
+- Suggested by Hamza Shah on the NIST pqc-forum, with refinements from Seunghyun Kim (Blockwave Labs).
+- **Findings in CBOM and SARIF can be checked again.** A finding in a file carries a SHA-256 of the file and of
+  its line (CBOM properties; SARIF artifact `hashes` and `partialFingerprints`). Reports carry `rules_sha256`,
+  a digest of the rules and classification that produced them. Both formats now also carry confidence,
+  `needs_verification` and the Mosca timing. Suggested by Seunghyun Kim.
+- **The TLS probe now says why a hybrid ClientHello was dropped.** When the hybrid hello gets no answer, pqaudit
+  also sends a classical hello padded to the same length. If that one is dropped too, a path drops large
+  ClientHellos (`middlebox_cause: size`). If it gets through, the ML-KEM content is what is dropped
+  (`middlebox_cause: mlkem`). `probe_attempts` lists every hello sent and whether it ended in a timeout, a reset
+  or a close. Over QUIC the cause is `unresolved`. Thanks to Hamza Shah and Seunghyun Kim (Blockwave Labs) for
+  this review on the NIST pqc-forum.
+- **A reply cut off partway is recorded as `fragmented`**, not as a timeout or a close. Something answered and
+  was interrupted, which points somewhere else than no answer at all.
+- **`pqaudit compare-vantage`** lines up TLS probes of the same endpoints from reports taken on different
+  networks (named with the new `audit --vantage`). It tells a box on one path (`path`) from the endpoint or
+  something every path crosses (`endpoint`). Suggested by Hamza Shah and Seunghyun Kim.
 
 ## [1.1.0] - 2026-12-23
 

@@ -26,6 +26,8 @@ from .aggregate import (
 from .cbom import CBOM_SPECS, DEFAULT_CBOM_SPEC, render_cbom
 from .classify import classify, list_primitives
 from .config import PQAuditConfig, STARTER_PROFILES, load_config, render_starter_config
+from .evidence import ruleset_digest
+from .vantage import compare_vantage, load_reports, render_vantage_json, render_vantage_text
 from .diff import (
     diff_report_files,
     diff_reports,
@@ -294,14 +296,14 @@ def _run_scan(args: argparse.Namespace) -> int:
 
 def _run_audit(args: argparse.Namespace) -> int:
     cfg = PQAuditConfig()
-    if args.config:
-        try:
+    try:
+        if args.config:
             cfg = load_config(args.config)
-        except FileNotFoundError as exc:
-            print(f"audit: {exc}", file=sys.stderr)
-            return 2
-    elif Path("pqaudit.toml").is_file():
-        cfg = load_config("pqaudit.toml")
+        elif Path("pqaudit.toml").is_file():
+            cfg = load_config("pqaudit.toml")
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"audit: {exc}", file=sys.stderr)
+        return 2
 
     try:
         rules = load_rules([*cfg.rules, *args.rules])
@@ -338,6 +340,12 @@ def _run_audit(args: argparse.Namespace) -> int:
 
     if data_lifetime < 0 or horizon < 0:
         print("audit: --data-lifetime and --horizon must be non-negative", file=sys.stderr)
+        return 2
+    signature_lifetime = (
+        args.signature_lifetime if args.signature_lifetime is not None else cfg.signature_lifetime_years
+    )
+    if signature_lifetime is not None and signature_lifetime < 0:
+        print("audit: --signature-lifetime must be non-negative", file=sys.stderr)
         return 2
     fail_on = args.fail_on or cfg.fail_on
 
@@ -448,6 +456,9 @@ def _run_audit(args: argparse.Namespace) -> int:
         org_profile=profile.name,
         target_type=target_type,
         include_test_paths=bool(getattr(args, "include_test_paths", False)),
+        signature_lifetime_years=signature_lifetime,
+        blockers=cfg.blockers,
+        signature_renewal=bool(args.signature_renewal or cfg.signature_renewal),
     )
     if args.min_confidence:
         try:
@@ -468,6 +479,11 @@ def _run_audit(args: argparse.Namespace) -> int:
         suppressed_findings=tuple(suppressed),
         org_profile=profile.name,
         target_type=target_type,
+        signature_lifetime_years=signature_lifetime,
+        blockers=cfg.blockers,
+        rules_sha256=ruleset_digest([*cfg.rules, *args.rules]),
+        signature_renewal=bool(args.signature_renewal or cfg.signature_renewal),
+        vantage=args.vantage,
     )
     if policy_id is not None or not cfg.policy.is_empty:
         policy_eval = evaluate_policy(
@@ -523,6 +539,16 @@ def _run_audit(args: argparse.Namespace) -> int:
         return 2
     if _policy_fails(report):
         return 2
+    return 0
+
+
+def _cmd_compare_vantage(args: argparse.Namespace) -> int:
+    try:
+        rows = compare_vantage(load_reports(list(args.reports)))
+    except (OSError, ValueError) as exc:
+        print(f"compare-vantage: {exc}", file=sys.stderr)
+        return 2
+    print(render_vantage_json(rows) if args.format == "json" else render_vantage_text(rows))
     return 0
 
 
@@ -1187,6 +1213,29 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Planning horizon in years (Mosca's Z, default: pqaudit.toml value, or the years left until 2035)",
     )
+    a.add_argument(
+        "--signature-lifetime",
+        type=float,
+        default=None,
+        help=(
+            "Years a long-term signature must keep verifying (firmware, code signing, roots of trust). "
+            "Used as Mosca's X for signing keys instead of --data-lifetime (default: pqaudit.toml value, "
+            "or the data lifetime)"
+        ),
+    )
+    a.add_argument(
+        "--vantage",
+        help="Name the network the probes run from (e.g. office, cloud-eu), to compare reports with compare-vantage",
+    )
+    a.add_argument(
+        "--signature-renewal",
+        action="store_true",
+        default=None,
+        help=(
+            "Old signatures are re-timestamped or re-signed before they weaken (RFC 4998 evidence records, "
+            "archive timestamps), so only the migration has to beat the horizon"
+        ),
+    )
     _add_rules_option(a)
     a.add_argument("--timeout", type=float, default=5.0, help="TLS probe timeout in seconds")
     a.add_argument(
@@ -1357,6 +1406,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     pol.add_argument("--format", choices=("text", "json"), default="text", help="Output format")
 
+    cv = sub.add_parser(
+        "compare-vantage",
+        help="Compare TLS probes of the same endpoints from audit reports taken on different networks",
+    )
+    cv.add_argument("reports", nargs="+", help="JSON audit reports, ideally each made with --vantage NAME")
+    cv.add_argument("--format", choices=("text", "json"), default="text", help="Output format")
+
     agg = sub.add_parser(
         "aggregate",
         help="Merge multiple JSON audit snapshots or CBOMs into an org-wide portfolio dashboard",
@@ -1479,6 +1535,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_pcap(args)
     if args.command == "policies":
         return _run_policies(args)
+    if args.command == "compare-vantage":
+        return _cmd_compare_vantage(args)
     if args.command == "aggregate":
         return _run_aggregate(args)
     if args.command == "remediate":

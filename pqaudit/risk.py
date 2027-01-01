@@ -5,10 +5,11 @@ What-If Quick Wins simulation (pure Python stdlib).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from enum import Enum
+from fnmatch import fnmatch
 import os
 import re
 from typing import Any
@@ -183,6 +184,26 @@ class OrgProfile:
     @property
     def horizon_reason(self) -> str:
         return PLANNING_REASON if self.fixed_horizon_years is None else f"set by the `{self.name}` profile"
+
+
+@dataclass(frozen=True)
+class Blocker:
+    """Something several assets wait on before they can migrate, such as an HSM firmware release.
+
+    Its lead time is the migration time of every asset it holds up, when that is longer than
+    their own. Declared in pqaudit.toml under `[blockers."name"]`.
+    """
+
+    name: str
+    lead_time_years: float
+    assets: tuple[str, ...]
+    owner: str = ""
+    evidence: str = ""
+    confidence: str = "assumed"
+
+    def holds_up(self, location: str) -> bool:
+        path = location.rsplit(":", 1)[0] if location.rsplit(":", 1)[-1].isdigit() else location
+        return any(fnmatch(location, p) or fnmatch(path, p) or location == p for p in self.assets)
 
 
 ORG_PROFILES: dict[str, OrgProfile] = {
@@ -400,6 +421,20 @@ class RemediationItem:
     confidence_weight: float = 1.0
     caraf_treatment: str = "Schedule Migration"
     migration_safety_note: str = ""
+    # How exposed the asset is, kept apart from how sure the finding is (confidence_weight).
+    exposure_weight: float = 1.0
+    # A finding that would be P0 or P1 if it were confirmed, but is not high confidence.
+    needs_verification: bool = False
+    # Which lifetime Mosca's X was: "confidentiality" (data), "authenticity" (signatures) or "none".
+    timing_basis: str = "none"
+    timing_lifetime_years: float | None = None
+    migration_years: float | None = None
+    migration_time_source: str = ""
+    mosca_slack_years: float | None = None
+    blocker: str | None = None
+    # Old signatures are renewed (re-timestamped or re-signed) before they weaken, so their
+    # verification horizon is carried by the renewal and not by this key.
+    signature_renewal: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -419,6 +454,20 @@ class RemediationItem:
         }
         if self.migration_safety_note:
             payload["migration_safety_note"] = self.migration_safety_note
+        if self.timing_basis != "none":
+            payload["exposure_weight"] = self.exposure_weight
+            payload["needs_verification"] = self.needs_verification
+            payload["timing"] = {
+                "basis": self.timing_basis,
+                "lifetime_years": self.timing_lifetime_years,
+                "migration_years": self.migration_years,
+                "migration_time_source": self.migration_time_source,
+                "slack_years": self.mosca_slack_years,
+            }
+            if self.blocker:
+                payload["timing"]["blocker"] = self.blocker
+            if self.signature_renewal:
+                payload["timing"]["signature_renewal"] = True
         return payload
 
 
@@ -837,6 +886,9 @@ def assess_item(
     usage_role: UsageRole | str | None = None,
     migration_years_override: float | None = None,
     include_test_paths: bool = False,
+    signature_lifetime_years: float | None = None,
+    blocker: Blocker | None = None,
+    signature_renewal: bool = False,
 ) -> RemediationItem:
     """Apply Scoring v2 (Mosca timing + CARAF impact + confidence + usage role + qubit tier)."""
     if quantum_horizon_years is None:
@@ -925,12 +977,37 @@ def assess_item(
         )
 
     conf_weight = _CONFIDENCE_WEIGHTS.get(item.confidence.lower(), 1.0)
-    migration_years = (
-        migration_years_override
-        if migration_years_override is not None
-        else effort.migration_years * profile.migration_scale
-    )
-    mosca_exceeded = (effective_lifetime + migration_years) >= quantum_horizon_years
+    if migration_years_override is not None:
+        migration_years = migration_years_override
+        migration_source = "asset policy"
+    else:
+        migration_years = effort.migration_years * profile.migration_scale
+        migration_source = f"`{profile.name}` profile default for {effort.value} effort (an assumption)"
+    if blocker is not None and blocker.lead_time_years > migration_years:
+        migration_years = blocker.lead_time_years
+        migration_source = f"blocker `{blocker.name}` ({blocker.confidence})"
+
+    # Mosca's X depends on what the algorithm protects. Encryption must hold for as long as the
+    # data must stay secret (harvest now, decrypt later). A signature must hold for as long as
+    # anyone relies on verifying it (firmware, code signing, roots of trust): once a quantum
+    # computer exists it can be forged, but a signature checked before then did its job.
+    # Renewal changes the question. Archive timestamps and evidence records (RFC 3161, RFC 4998,
+    # ETSI EN 319 102-1) wrap old signatures in a new timestamp made with a stronger algorithm
+    # before the old one weakens. If the last renewal before a quantum computer uses ML-DSA,
+    # SLH-DSA, LMS or XMSS, old RSA or ECDSA signatures stay trustworthy however long they must
+    # verify. What has to beat the horizon is then the migration alone: X is carried, not lost.
+    renewed = signature_renewal and role is UsageRole.LONG_TERM_SIGNING
+    if renewed:
+        timing_basis, timing_lifetime = "authenticity", 0.0
+    elif role is UsageRole.LONG_TERM_SIGNING and signature_lifetime_years is not None:
+        timing_basis, timing_lifetime = "authenticity", signature_lifetime_years
+    elif role is UsageRole.EPHEMERAL_AUTH:
+        timing_basis, timing_lifetime = "none", 0.0
+    else:
+        timing_basis = "authenticity" if role is UsageRole.LONG_TERM_SIGNING else "confidentiality"
+        timing_lifetime = effective_lifetime
+    mosca_exceeded = (timing_lifetime + migration_years) >= quantum_horizon_years
+    slack = quantum_horizon_years - (timing_lifetime + migration_years)
 
     confidentiality_exposed = (
         finding.exposure is Exposure.BROKEN
@@ -992,6 +1069,16 @@ def assess_item(
         elif item.internet_facing or mosca_exceeded:
             priority = Priority.P1
             reason = f"{finding.primitive} ({qtier.value}) is broken by Shor's algorithm and needs scheduled migration."
+            if renewed:
+                reason += (
+                    " Old signatures are renewed, so only the migration has to beat the horizon; "
+                    "the renewal itself must use a post-quantum signature."
+                )
+            elif mosca_exceeded and timing_basis == "authenticity":
+                reason += (
+                    f" Its signatures must verify for {timing_lifetime:g}y, and {migration_years:g}y of "
+                    f"migration puts that past the {quantum_horizon_years:g}y horizon."
+                )
         else:
             priority = Priority.P2
             reason = f"{finding.primitive} ({qtier.value}) is broken by Shor's algorithm; schedule migration ahead of horizon."
@@ -1011,6 +1098,10 @@ def assess_item(
     else:
         priority = Priority.P2
         reason = "Requires review."
+
+    # Confidence says how sure the finding is, not how exposed the asset is. A finding that
+    # would be urgent if real goes in the verification queue rather than being silently shrunk.
+    needs_verification = priority.rank <= Priority.P1.rank and item.confidence.lower() in ("low", "medium")
 
     # Low-confidence unverified signals (e.g. dormant heuristics) cap at P2 max
     if item.confidence.lower() == "low" and priority.rank < Priority.P2.rank:
@@ -1033,6 +1124,15 @@ def assess_item(
         confidence_weight=conf_weight,
         caraf_treatment=treatment,
         migration_safety_note=safety,
+        exposure_weight=dtier.weight,
+        needs_verification=needs_verification and finding.exposure is not Exposure.ACCEPTABLE,
+        timing_basis=timing_basis,
+        timing_lifetime_years=timing_lifetime,
+        migration_years=round(migration_years, 2),
+        migration_time_source=migration_source,
+        mosca_slack_years=round(slack, 2),
+        blocker=blocker.name if blocker is not None and migration_source.startswith("blocker") else None,
+        signature_renewal=renewed,
     )
 
 
@@ -1065,6 +1165,9 @@ def build_remediation_plan(
     org_profile: str = "smb",
     target_type: str = "app",
     include_test_paths: bool = False,
+    signature_lifetime_years: float | None = None,
+    blockers: Sequence[Blocker] = (),
+    signature_renewal: bool = False,
 ) -> tuple[RemediationItem, ...]:
     """Score, deduplicate, and rank discovered items from highest priority to lowest."""
     if quantum_horizon_years is None:
@@ -1090,6 +1193,9 @@ def build_remediation_plan(
         dtier = pol.data_tier if pol is not None else "standard"
         urole = pol.usage_role if pol is not None else None
         myears = pol.migration_years if pol is not None else None
+        slife = getattr(pol, "signature_lifetime_years", None) if pol is not None else None
+        renewal = getattr(pol, "signature_renewal", None) if pol is not None else None
+        waits_on = [b for b in blockers if b.holds_up(item.location)]
         assessed.append(
             assess_item(
                 item,
@@ -1101,6 +1207,9 @@ def build_remediation_plan(
                 data_tier=dtier,
                 usage_role=urole,
                 migration_years_override=myears,
+                signature_lifetime_years=slife if slife is not None else signature_lifetime_years,
+                blocker=max(waits_on, key=lambda b: b.lead_time_years) if waits_on else None,
+                signature_renewal=signature_renewal if renewal is None else renewal,
             )
         )
 
@@ -1231,6 +1340,34 @@ def _compute_coverage(
     )
 
 
+# Roles whose findings are inventory but not evidence of what is deployed.
+_NOT_DEPLOYED = frozenset({UsageRole.TEST_FIXTURE, UsageRole.NON_SECURITY})
+# Sources that say what software can do, not that anything uses it. "environment" is the Python and
+# OpenSSL pqaudit itself runs under: an OpenSSL 3.5 that can do ML-KEM is a fact about the scanning
+# machine, not about the project. "binary" is a library version found in a program.
+_CAPABILITY_ONLY = frozenset({"binary", "environment"})
+
+
+def _is_deployment_evidence(entry: RemediationItem) -> bool:
+    return entry.usage_role not in _NOT_DEPLOYED and entry.item.source not in _CAPABILITY_ONLY
+
+
+def _class_weight(
+    entries: list[RemediationItem], prio: Priority, library_pqc_discount: float = 1.0
+) -> float:
+    """The weight of a (priority, primitive) class: its strongest call site, with the mild discounts."""
+    weight = max(e.confidence_weight * e.data_tier.weight for e in entries)
+    # Gentle library-mode discount for non-P0 code implementations when the library ships PQC
+    if library_pqc_discount < 1.0 and prio is not Priority.P0 and all(e.item.source == "code" for e in entries):
+        weight *= library_pqc_discount
+    # Mild qubit-tier factor on non-HNDL T2 large modulus (RSA-4096/P-384)
+    if prio is not Priority.P0 and all(
+        e.qubit_tier is QubitTier.T2_SHOR_LARGE and not e.hndl_at_risk for e in entries
+    ):
+        weight *= 0.85
+    return weight
+
+
 def _compute_maturity(
     plan: tuple[RemediationItem, ...] | list[RemediationItem],
     coverage: CoverageAssessment,
@@ -1259,15 +1396,17 @@ def _compute_maturity(
     p0_count = sum(1 for e in plan if e.priority is Priority.P0)
     p1_count = sum(1 for e in plan if e.priority is Priority.P1)
     # The version of a library in a program says what it can do, not that anything uses it.
+    # Test material and non-security uses are not evidence that anything is deployed either.
     has_hybrid_kem = any(
         e.priority is Priority.OK
-        and e.item.source != "binary"
+        and _is_deployment_evidence(e)
         and _is_pqc_kem(e.item.finding.primitive)
         and not _UNSAFE_DRAFT_PQC_RE.search(f"{e.item.primitive} {e.item.detail}")
         for e in plan
     )
     has_pqc_sig = any(
         e.priority is Priority.OK
+        and _is_deployment_evidence(e)
         and _is_pqc_sig(e.item.finding.primitive)
         and not _UNSAFE_DRAFT_PQC_RE.search(f"{e.item.primitive} {e.item.detail}")
         for e in plan
@@ -1363,9 +1502,11 @@ def _score_plan_core(
             ),
         )
 
+    # Test material costs nothing, so it earns nothing either. Nor does what the scanning machine's
+    # own Python and OpenSSL can do: that says nothing about the project.
     has_pqc_ok = any(
         e.priority is Priority.OK
-        and e.item.source != "binary"
+        and _is_deployment_evidence(e)
         and _is_pqc_primitive(e.item.finding.primitive)
         and not _UNSAFE_DRAFT_PQC_RE.search(f"{e.item.primitive} {e.item.detail}")
         for e in plan
@@ -1405,13 +1546,19 @@ def _score_plan_core(
     total_deduction = 0
     distinct_high = 0
     has_p0_actionable = False
-    at_p1: set[str] = set()  # what costs points at P1 is not charged again for its less urgent uses
 
     for prio in (Priority.P0, Priority.P1, Priority.P2, Priority.P3):
         first_base, extra_base, cap = tier_params[prio]
+        # The heaviest class takes the larger first unit. Ordering by anything else lets a
+        # weaker class that gains findings take that unit at a lower weight, and then adding
+        # exposure raises the score (reported on the pqc-forum by Raymond Chang).
+        weighted = [
+            (prim, entries, _class_weight(entries, prio, library_pqc_discount))
+            for (p, prim), entries in grouped.items()
+            if p is prio
+        ]
         classes = sorted(
-            ((prim, entries) for (p, prim), entries in grouped.items() if p is prio),
-            key=lambda kv: (min(e.qubit_tier.rank for e in kv[1]), -len(kv[1]), kv[0]),
+            weighted, key=lambda c: (-c[2], min(e.qubit_tier.rank for e in c[1]), c[0])
         )
         if not classes:
             continue
@@ -1422,37 +1569,12 @@ def _score_plan_core(
 
         prio_running = 0
         first = True
-        for prim, entries in classes:
-            if prim in at_p1:
-                waterfall.append(
-                    ScoreWaterfallStep(
-                        label=f"{prio.value}: {prim}",
-                        delta=0,
-                        category="deduction",
-                        detail=f"{len(entries)} asset(s), role={entries[0].usage_role.value}, already counted at P1",
-                    )
-                )
-                continue
-            if prio is Priority.P1:
-                at_p1.add(prim)
+        # Each tier charges its own classes. A primitive at P1 and at P2 is two migrations, such as
+        # RSA key exchange (to ML-KEM) and RSA signing (to ML-DSA), and is charged in both. Letting
+        # a P1 class cancel the P2 one, when the P1 cap had left it at 0, raised the score.
+        for prim, entries, best_weight in classes:
             raw_unit = first_base if first else extra_base
             first = False
-            # Use strongest verified confidence x impact weight across call sites of this primitive
-            best_weight = max(e.confidence_weight * e.data_tier.weight for e in entries)
-            # Apply gentle library-mode discount for non-P0 code implementations when library ships PQC
-            if (
-                library_pqc_discount < 1.0
-                and prio is not Priority.P0
-                and all(e.item.source == "code" for e in entries)
-            ):
-                best_weight *= library_pqc_discount
-            # Mild qubit-tier factor on non-HNDL T2 large modulus (RSA-4096/P-384)
-            if (
-                prio is not Priority.P0
-                and all(e.qubit_tier is QubitTier.T2_SHOR_LARGE and not e.hndl_at_risk for e in entries)
-            ):
-                best_weight *= 0.85
-
             weighted_ded = max(1, round(raw_unit * best_weight)) if best_weight > 0 else 0
             remaining_cap = max(0, cap - prio_running)
             applied_ded = min(remaining_cap, weighted_ded)
@@ -1473,7 +1595,14 @@ def _score_plan_core(
                 )
             )
 
-    extra_sites = max(0, p0_p1_total - distinct_high)
+    # Only a class with a confident call site can absorb one, so a low-confidence finding that
+    # starts a new class cannot lower the penalty.
+    confident_classes = len({
+        key
+        for key, entries in grouped.items()
+        if key[0] in (Priority.P0, Priority.P1) and any(e.confidence_weight >= 0.6 for e in entries)
+    })
+    extra_sites = max(0, p0_p1_total - confident_classes)
     breadth_ded = min(10, extra_sites // 25)
     if breadth_ded > 0:
         total_deduction += breadth_ded
@@ -1564,8 +1693,11 @@ def compute_what_if_quick_wins(
         gain = max(0, proj_score - base_score)
         if gain <= 0:
             continue
-        min_effort = min((e.effort for e in entries), key=lambda ef: ef.days_weight)
-        roi = gain / min_effort.days_weight
+        # The gain is for retiring the whole class, so the effort is the whole class too: the
+        # hardest of its fixes, and every fix's days for the ranking. Pricing it at the cheapest
+        # member promised a gain that fixing that member alone does not give.
+        class_effort = max((e.effort for e in entries), key=lambda ef: ef.days_weight)
+        roi = gain / sum(e.effort.days_weight for e in entries)
         sims.append(
             (
                 roi,
@@ -1573,7 +1705,7 @@ def compute_what_if_quick_wins(
                     rank=0,
                     priority=prio.value,
                     primitive=prim,
-                    effort=min_effort.value,
+                    effort=class_effort.value,
                     affected_assets=len(entries),
                     score_gain=gain,
                     projected_score=proj_score,
@@ -1642,3 +1774,45 @@ def compute_readiness_score(
     """Compute a 0-100 post-quantum readiness score and A-F grade (or (None, 'N/A') if unverified)."""
     score, grade, _ = _score_plan_core(plan, target_type=target_type)
     return (score, grade)
+
+
+def summarize_blockers(
+    plan: Sequence[RemediationItem], blockers: Sequence[Blocker], quantum_horizon_years: float
+) -> list[dict[str, Any]]:
+    """Each declared blocker with the assets it holds up and the latest year it can start.
+
+    The latest start is the horizon less the longest lifetime among its dependents and its lead
+    time: after that, at least one dependent misses Mosca's inequality however fast the rest goes.
+    The blocker with the earliest latest start is the critical path.
+    """
+    rows: list[dict[str, Any]] = []
+    for blocker in blockers:
+        deps = [
+            e for e in plan
+            if e.priority is not Priority.OK and e.timing_lifetime_years is not None and blocker.holds_up(e.item.location)
+        ]
+        longest = max((e.timing_lifetime_years or 0.0 for e in deps), default=0.0)
+        latest_start = round(quantum_horizon_years - longest - blocker.lead_time_years, 2)
+        rows.append({
+            "name": blocker.name,
+            "owner": blocker.owner,
+            "evidence": blocker.evidence,
+            "confidence": blocker.confidence,
+            "lead_time_years": blocker.lead_time_years,
+            "dependents": len(deps),
+            "dependents_past_horizon": sum(1 for e in deps if (e.mosca_slack_years or 0.0) < 0),
+            "latest_start_years": latest_start if deps else None,
+            "critical_path": False,
+        })
+    live = [r for r in rows if r["latest_start_years"] is not None]
+    if live:
+        min(live, key=lambda r: (r["latest_start_years"], -r["dependents"]))["critical_path"] = True
+    return rows
+
+
+def verification_queue(plan: Sequence[RemediationItem]) -> list[RemediationItem]:
+    """Findings that would be P0 or P1 if confirmed, most exposed first."""
+    return sorted(
+        (e for e in plan if e.needs_verification),
+        key=lambda e: (-e.exposure_weight, 0 if e.item.internet_facing else 1, e.item.location.lower()),
+    )

@@ -13,11 +13,14 @@ from .inventory import SuppressedFinding
 from .policy import PolicyEvaluation
 from .policyrules import BASELINE
 from .risk import (
+    Blocker,
     Priority,
     ReadinessAssessment,
     RemediationItem,
     UsageRole,
     compute_readiness_assessment,
+    summarize_blockers,
+    verification_queue,
 )
 from .scan import ScanResult
 from .ssh import SSHProbeResult
@@ -48,6 +51,16 @@ class AuditReport:
     target_type: str = "app"
     horizon_reason: str = ""
     baseline: DiffResult | None = None
+    signature_lifetime_years: float | None = None
+    blockers: tuple[Blocker, ...] = ()
+    # SHA-256 of the rules and classification that produced this report (see evidence.py)
+    rules_sha256: str | None = None
+    signature_renewal: bool = False
+    # Which network the probes ran from, for comparing reports from several (see vantage.py)
+    vantage: str | None = None
+
+    def blocker_summary(self) -> list[dict[str, Any]]:
+        return summarize_blockers(self.plan, self.blockers, self.quantum_horizon_years)
 
     def horizon_text(self) -> str:
         """The horizon with where it comes from: `9y (the years left until 2035, ...)`."""
@@ -107,12 +120,32 @@ class AuditReport:
                 "org_profile": self.org_profile,
                 "target_type": self.target_type,
                 "scanned_paths": list(self.scanned_paths),
+                **(
+                    {"signature_lifetime_years": self.signature_lifetime_years}
+                    if self.signature_lifetime_years is not None
+                    else {}
+                ),
+                **({"rules_sha256": self.rules_sha256} if self.rules_sha256 else {}),
+                **({"signature_renewal": True} if self.signature_renewal else {}),
+                **({"vantage": self.vantage} if self.vantage else {}),
             },
             "environment": self.environment.to_dict(),
             "tls_probes": [probe.to_dict() for probe in self.tls_probes],
             "ssh_probes": [probe.to_dict() for probe in self.ssh_probes],
             "summary": self.summary_counts(),
             "remediation_plan": [entry.to_dict() for entry in self.plan],
+            "verification_queue": [
+                {
+                    "location": e.item.location,
+                    "primitive": e.item.finding.primitive,
+                    "priority": e.priority.value,
+                    "confidence": e.item.confidence,
+                    "exposure_weight": e.exposure_weight,
+                    "internet_facing": e.item.internet_facing,
+                }
+                for e in verification_queue(self.plan)
+            ],
+            **({"blockers": self.blocker_summary()} if self.blockers else {}),
             "suppressed_findings": [s.to_dict() for s in self.suppressed_findings],
         }
         if self.policy_evaluation is not None:
@@ -229,6 +262,68 @@ def render_agent_json(report: AuditReport) -> str:
     return json.dumps(payload, indent=2)
 
 
+def _start(years: float | None) -> str:
+    if years is None:
+        return "n/a"
+    return f"in {years:g}y" if years >= 0 else f"{-years:g}y late"
+
+
+def _text_blockers_and_queue(report: AuditReport) -> list[str]:
+    lines: list[str] = []
+    rows = report.blocker_summary() if report.blockers else []
+    if rows:
+        lines.extend(["", "Migration Blockers (latest start; the critical path is marked *):"])
+        for row in sorted(rows, key=lambda r: (r["latest_start_years"] is None, r["latest_start_years"] or 0)):
+            mark = "*" if row["critical_path"] else " "
+            owner = f", owner {row['owner']}" if row["owner"] else ""
+            lines.append(
+                f" {mark} {row['name']}: lead time {row['lead_time_years']:g}y ({row['confidence']}{owner}), "
+                f"holds up {row['dependents']} finding(s), {row['dependents_past_horizon']} past the horizon, "
+                f"start {_start(row['latest_start_years'])}"
+            )
+    queue = verification_queue(report.plan)
+    if queue:
+        lines.extend(["", f"Needs Verification ({len(queue)}): urgent if real, but not high confidence:"])
+        for e in queue[:10]:
+            lines.append(f"  [{e.priority.value}, {e.item.confidence}] {e.item.finding.primitive} at {e.item.location}")
+        if len(queue) > 10:
+            lines.append(f"  ... and {len(queue) - 10} more in the JSON report")
+    return lines
+
+
+def _markdown_blockers_and_queue(report: AuditReport) -> list[str]:
+    lines: list[str] = []
+    rows = report.blocker_summary() if report.blockers else []
+    if rows:
+        lines.extend([
+            "",
+            "## Migration Blockers",
+            "",
+            "| Blocker | Lead time | Confidence | Owner | Findings held up | Past horizon | Latest start |",
+            "|---|---:|---|---|---:|---:|---|",
+        ])
+        for row in rows:
+            name = f"**{row['name']}** (critical path)" if row["critical_path"] else row["name"]
+            lines.append(
+                f"| {name} | {row['lead_time_years']:g}y | {row['confidence']} | {row['owner'] or '-'} | "
+                f"{row['dependents']} | {row['dependents_past_horizon']} | {_start(row['latest_start_years'])} |"
+            )
+    queue = verification_queue(report.plan)
+    if queue:
+        lines.extend([
+            "",
+            "## Needs Verification",
+            "",
+            "These would be P0 or P1 if confirmed. Confidence lowered their score, not their exposure.",
+            "",
+            "| Priority | Confidence | Primitive | Location |",
+            "|---|---|---|---|",
+        ])
+        for e in queue[:25]:
+            lines.append(f"| {e.priority.value} | {e.item.confidence} | {e.item.finding.primitive} | `{e.item.location}` |")
+    return lines
+
+
 def render_text(report: AuditReport, *, view: str = "developer") -> str:
     if view == "agent":
         return render_agent_json(report)
@@ -323,6 +418,8 @@ def render_text(report: AuditReport, *, view: str = "developer") -> str:
                 f"effort={qw.effort}) -> +{qw.score_gain} pts "
                 f"(projected {qw.projected_score}/100, Grade {qw.projected_grade}) [{qw.caraf_treatment}]"
             )
+
+    lines.extend(_text_blockers_and_queue(report))
 
     if view != "executive":
         lines.append("")
@@ -485,6 +582,8 @@ def render_markdown(report: AuditReport, *, view: str = "developer") -> str:
                 f"{qw.effort.capitalize()} | `+{qw.score_gain}` | "
                 f"`{qw.projected_score}/100` (**{qw.projected_grade}**) | {qw.caraf_treatment} |"
             )
+
+    lines.extend(_markdown_blockers_and_queue(report))
 
     if view != "executive":
         lines.extend(["", "## Prioritised Remediation Plan", ""])

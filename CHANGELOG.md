@@ -38,6 +38,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Each finding records its Mosca timing: which lifetime it used, its migration time and where that came from (the
   org profile's default is marked as an assumption), and its slack.
 - Suggested by Hamza Shah on the NIST pqc-forum, with refinements from Seunghyun Kim (Blockwave Labs).
+- **The TLS probe now says why a hybrid ClientHello was dropped.** When the hybrid hello gets no answer, pqaudit
+  also sends a classical hello padded to the same length. If that one is dropped too, a path drops large
+  ClientHellos (`middlebox_cause: size`). If it gets through, the ML-KEM content is what is dropped
+  (`middlebox_cause: mlkem`). `probe_attempts` lists every hello sent and whether it ended in a timeout, a reset
+  or a close. Over QUIC the cause is `unresolved`. Thanks to Hamza Shah and Seunghyun Kim (Blockwave Labs) for
+  this review on the NIST pqc-forum.
 
 ## [1.1.0] - 2026-12-23
 

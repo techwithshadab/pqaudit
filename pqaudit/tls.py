@@ -149,6 +149,8 @@ class TLSProbeResult:
     cert_trusted: bool | None = None
     cert_trust_error: str | None = None
     server_software: str | None = None
+    middlebox_cause: str | None = None
+    probe_attempts: tuple[tuple[str, str], ...] = ()
 
     @property
     def hybrid_gap(self) -> HybridGap | None:
@@ -195,6 +197,8 @@ class TLSProbeResult:
             "pq_status": self.pq_status,
             "pq_group_supported": self.pq_group_supported,
             "middlebox_intolerance": self.middlebox_intolerance,
+            "middlebox_cause": self.middlebox_cause,
+            "probe_attempts": [{"label": label, "ending": ending} for label, ending in self.probe_attempts],
             "hybrid_gap": self.hybrid_gap.to_dict() if self.hybrid_gap else None,
             "server_hint": self.server_hint,
             "server_software": self.server_software,
@@ -270,6 +274,7 @@ def build_tls13_client_hello(
     *,
     pq_only: bool = False,
     quic: tuple[bytes, bytes] | None = None,
+    pad_to: int | None = None,
 ) -> bytes:
     """Build a spec-compliant RFC 8446 TLS 1.3 ClientHello record.
 
@@ -284,6 +289,11 @@ def build_tls13_client_hello(
 
     With quic, given as (protocol name, transport parameters), the message is made for QUIC:
     TLS 1.3 only, no session id, and no record around it.
+
+    With pad_to, an RFC 7685 padding extension of zero bytes makes the whole record
+    pad_to bytes long. Nothing else in the message changes. A record that is already
+    that long gets no padding, and one that is 1 to 3 bytes short ends up 4 to 6 bytes
+    longer, because the extension header alone takes 4. Not used with quic.
     """
     client_random = os.urandom(32)
     session_id = b"" if quic else os.urandom(32)
@@ -351,18 +361,26 @@ def build_tls13_client_hello(
         extensions.append(struct.pack("!HHH", 0x0010, len(name) + 2, len(name)) + name)
         extensions.append(struct.pack("!HH", 0x0039, len(quic[1])) + quic[1])
 
-    ext_block = b"".join(extensions)
-    body = (
-        b"\x03\x03"
-        + client_random
-        + struct.pack("!B", len(session_id))
-        + session_id
-        + struct.pack("!H", len(cipher_suites))
-        + cipher_suites
-        + b"\x01\x00"  # compression methods: null
-        + struct.pack("!H", len(ext_block))
-        + ext_block
-    )
+    def hello_body(ext_block: bytes) -> bytes:
+        return (
+            b"\x03\x03"
+            + client_random
+            + struct.pack("!B", len(session_id))
+            + session_id
+            + struct.pack("!H", len(cipher_suites))
+            + cipher_suites
+            + b"\x01\x00"  # compression methods: null
+            + struct.pack("!H", len(ext_block))
+            + ext_block
+        )
+
+    body = hello_body(b"".join(extensions))
+    # 8. padding (0x0015, RFC 7685): the same message, made as long as another one
+    short = (pad_to or 0) - (5 + 4 + len(body))
+    if not quic and short > 0:
+        filler = max(short - 4, 0)
+        extensions.append(struct.pack("!HH", 0x0015, filler) + b"\x00" * filler)
+        body = hello_body(b"".join(extensions))
     handshake = b"\x01" + len(body).to_bytes(3, "big") + body
     if quic:
         return handshake
@@ -380,6 +398,15 @@ class _HelloReply:
     tls13: bool = False
     alert: int | None = None
     error: str | None = None
+    # How the attempt ended: reply | alert | timeout | reset | closed | unreachable
+    ending: str = "reply"
+
+
+def _ending_of(exc: BaseException) -> str:
+    """Name how a connection ended after the ClientHello went out."""
+    if isinstance(exc, TimeoutError):  # socket.timeout is TimeoutError
+        return "timeout"
+    return "reset"  # ConnectionResetError, BrokenPipeError, ConnectionAbortedError and the like
 
 
 def _parse_hello_reply(data: bytes) -> _HelloReply:
@@ -390,7 +417,7 @@ def _parse_hello_reply(data: bytes) -> _HelloReply:
     rec_len = struct.unpack("!H", data[3:5])[0]
     payload = data[5 : 5 + rec_len]
     if content_type == 0x15:  # TLS Alert record
-        return _HelloReply("alert", alert=payload[1] if len(payload) >= 2 else None)
+        return _HelloReply("alert", alert=payload[1] if len(payload) >= 2 else None, ending="alert")
     if content_type != 0x16:  # Not a Handshake record
         return _HelloReply("unrecognised")
     if len(payload) < 4 or payload[0] != 0x02:  # ServerHello
@@ -568,25 +595,26 @@ def _send_client_hello(
 
     ``silent`` is reserved for a ClientHello that was delivered and never
     answered. Failing to connect, or failing before TLS starts, is ``unreachable``.
+    ``ending`` says how a silent attempt ended: a timeout, a reset, or a close.
     """
     try:
         sock = _open_socket(host, port, timeout, addresses)
     except Exception as exc:
-        return _HelloReply("unreachable", error=str(exc) or type(exc).__name__)
+        return _HelloReply("unreachable", error=str(exc) or type(exc).__name__, ending="unreachable")
     with sock:
         conn = DeadlineSocket(sock, timeout)
         try:
             if starttls:
                 _negotiate_starttls(conn, starttls, host)
         except Exception as exc:
-            return _HelloReply("unreachable", error=str(exc) or type(exc).__name__)
+            return _HelloReply("unreachable", error=str(exc) or type(exc).__name__, ending="unreachable")
         try:
             conn.sendall(hello)
             raw = _recv_tls_record(conn)
         except OSError as exc:  # includes timeouts, resets and broken pipes
-            return _HelloReply("silent", error=str(exc) or type(exc).__name__)
+            return _HelloReply("silent", error=str(exc) or type(exc).__name__, ending=_ending_of(exc))
     if not raw:
-        return _HelloReply("silent", error="connection closed without a reply")
+        return _HelloReply("silent", error="connection closed without a reply", ending="closed")
     return _parse_hello_reply(raw)
 
 
@@ -600,8 +628,11 @@ def _send_quic_hello(
     if answer.message:
         return _parse_hello_reply(b"\x16\x03\x03" + struct.pack("!H", len(answer.message)) + answer.message)
     if answer.alert is not None:
-        return _HelloReply("alert", alert=answer.alert)
-    return _HelloReply("silent" if answer.silent else "unreachable", error=answer.error)
+        return _HelloReply("alert", alert=answer.alert, ending="alert")
+    if answer.silent:
+        return _HelloReply("silent", error=answer.error, ending="timeout")
+    ending = "closed" if "closed" in answer.error else "unreachable"
+    return _HelloReply("unreachable", error=answer.error, ending=ending)
 
 
 @dataclass(frozen=True)
@@ -621,6 +652,10 @@ class KeyExchangeProbe:
     middlebox_drop: bool = False
     reachable: bool = True
     error: str | None = None
+    # Why a hybrid ClientHello went unanswered: size | mlkem | unresolved
+    intolerance: str | None = None
+    # (label, ending) for every ClientHello sent, in order
+    attempts: tuple[tuple[str, str], ...] = ()
 
 
 def probe_key_exchange(
@@ -639,12 +674,18 @@ def probe_key_exchange(
     need different fixes. No handshake is ever completed and no data is sent.
     """
 
-    def send(**offer: bool) -> _HelloReply:
-        if starttls in _QUIC_PROTOCOLS:
-            return _send_quic_hello(host, port, timeout, _QUIC_PROTOCOLS[starttls], addresses, **offer)
-        return _send_client_hello(
-            host, port, timeout, starttls, build_tls13_client_hello(host, **offer), addresses
-        )
+    quic = starttls in _QUIC_PROTOCOLS
+    attempts: list[tuple[str, str]] = []
+
+    def send(label: str, **options: Any) -> _HelloReply:
+        if quic:
+            reply = _send_quic_hello(host, port, timeout, _QUIC_PROTOCOLS[starttls or ""], addresses, **options)
+        else:
+            reply = _send_client_hello(
+                host, port, timeout, starttls, build_tls13_client_hello(host, **options), addresses
+            )
+        attempts.append((label, reply.ending))
+        return reply
 
     def verdict(status: str, reply: _HelloReply | None = None, **extra: Any) -> KeyExchangeProbe:
         name: str | None = None
@@ -658,11 +699,12 @@ def probe_key_exchange(
             negotiated_group=reply.group if reply is not None else None,
             cipher_name=name,
             cipher_bits=bits,
+            attempts=tuple(attempts),
             **extra,
         )
 
     try:
-        first = send()
+        first = send("hybrid")
     except UnicodeError as exc:  # not a name that can be put in SNI
         return verdict(PQ_STATUS_UNKNOWN, reachable=False, error=f"invalid host name: {exc}")
 
@@ -674,7 +716,7 @@ def probe_key_exchange(
             return verdict(PQ_STATUS_NEGOTIATED, first)
         if not first.tls13:
             return verdict(PQ_STATUS_NOT_FOUND)  # TLS 1.2 or older: no hybrid groups exist there
-        second = send(pq_only=True)
+        second = send("pq-only", pq_only=True)
         if second.outcome == "selected" and is_hybrid_pqc_group(second.group):
             return verdict(PQ_STATUS_SUPPORTED_NOT_PREFERRED, first, supported_group=second.group)
         if second.outcome == "unreachable":
@@ -688,7 +730,7 @@ def probe_key_exchange(
             return verdict(PQ_STATUS_NOT_FOUND)
         # Refused, although classical groups were on offer. Some servers accept only
         # a group the first offer does not include, such as pure ML-KEM-1024.
-        second = send(pq_only=True)
+        second = send("pq-only", pq_only=True)
         if second.outcome == "selected" and is_hybrid_pqc_group(second.group):
             return verdict(PQ_STATUS_NEGOTIATED, second)
         if second.outcome == "alert":
@@ -696,17 +738,34 @@ def probe_key_exchange(
         return verdict(PQ_STATUS_UNKNOWN)
 
     if first.outcome == "silent":
-        # Only a small classical ClientHello that does get through can show that the
-        # large one was the problem. Ask for the large one twice, so that one lost
-        # connection is not reported as a broken firewall.
-        control = send(offer_hybrid_pqc=False)
+        # Only a classical ClientHello that does get through can show that the
+        # hybrid one was the problem. A small one shows the server is there.
+        control = send("classical", offer_hybrid_pqc=False)
         if control.outcome == "selected" and control.tls13:
-            again = send()
-            if again.outcome == "silent":
-                return verdict(PQ_STATUS_BLOCKED, control, middlebox_drop=True)
+            if quic:
+                # QUIC pads every Initial packet, so no same-size control is sent
+                # and the cause of a drop is not claimed.
+                again = send("hybrid-repeat")
+                if again.outcome == "silent":
+                    return verdict(PQ_STATUS_BLOCKED, control, middlebox_drop=True, intolerance="unresolved")
+                if again.outcome == "selected" and is_hybrid_pqc_group(again.group):
+                    return verdict(PQ_STATUS_NEGOTIATED, again)
+                return verdict(PQ_STATUS_UNKNOWN, control)
+            # A classical ClientHello padded to the hybrid one's length tells a path
+            # that drops any large ClientHello from one that drops the ML-KEM key
+            # share itself. The hybrid one is asked for again, so that one lost
+            # connection is not reported as a broken firewall.
+            padded = send(
+                "classical-padded", offer_hybrid_pqc=False, pad_to=len(build_tls13_client_hello(host))
+            )
+            again = send("hybrid-repeat")
             if again.outcome == "selected" and is_hybrid_pqc_group(again.group):
                 return verdict(PQ_STATUS_NEGOTIATED, again)
-            return verdict(PQ_STATUS_UNKNOWN, control)
+            if again.outcome == "silent" and padded.outcome == "silent":
+                return verdict(PQ_STATUS_BLOCKED, control, middlebox_drop=True, intolerance="size")
+            if again.outcome == "silent" and padded.outcome == "selected":
+                return verdict(PQ_STATUS_BLOCKED, control, middlebox_drop=True, intolerance="mlkem")
+            return verdict(PQ_STATUS_UNKNOWN, control, intolerance="unresolved")
         if control.outcome == "selected":
             return verdict(PQ_STATUS_NOT_FOUND)
         return verdict(PQ_STATUS_UNKNOWN, error=first.error)
@@ -1090,6 +1149,8 @@ def probe_tls_endpoint(
         negotiated_group=negotiated_group,
         hybrid_pqc_supported=hybrid_supported,
         middlebox_intolerance=kex.middlebox_drop and status == PQ_STATUS_BLOCKED,
+        middlebox_cause=kex.intolerance,
+        probe_attempts=kex.attempts,
         server_hint=(seen.server_hint if seen is not None else None) or _STARTTLS_SERVER.get(starttls or ""),
         server_software=seen.server_software if seen is not None else None,
         pq_status=status,
@@ -1104,6 +1165,24 @@ def probe_tls_endpoint(
         cert_sig_hash=info.sig_hash if info else None,
         cert_trusted=trusted,
         cert_trust_error=trust_error,
+    )
+
+
+_MIDDLEBOX_CAUSES = {
+    "size": "a path drops large ClientHellos (a same-size classical hello was also dropped)",
+    "mlkem": "the hybrid ML-KEM ClientHello is dropped although a same-size classical one gets through",
+    "unresolved": "the cause is unresolved, because no same-size classical hello settled it",
+}
+
+
+def middlebox_note(probe: TLSProbeResult) -> str:
+    """Say why the hybrid ClientHello went unanswered, how it ended, and how far that goes."""
+    cause = _MIDDLEBOX_CAUSES.get(probe.middlebox_cause or "", "the cause is unresolved")
+    endings = [ending for label, ending in probe.probe_attempts if label in ("hybrid", "hybrid-repeat")]
+    ended = f"; the hybrid attempts ended in: {', '.join(endings)}" if endings else ""
+    return (
+        f"{cause}{ended}; this is one observation from one vantage point, and a probe from another network "
+        "would tell a path problem from an endpoint problem"
     )
 
 
@@ -1127,7 +1206,7 @@ def describe_tls_probe(probe: TLSProbeResult) -> str:
     if probe.server_hint:
         parts.append(f"server: {probe.server_hint}")
     if probe.middlebox_intolerance:
-        parts.append("WARNING: hybrid ML-KEM ClientHello dropped by a middlebox")
+        parts.append(f"WARNING: hybrid ML-KEM ClientHello dropped: {middlebox_note(probe)}")
     return " | ".join(parts)
 
 
@@ -1154,7 +1233,7 @@ def discoveries_from_tls_probe(probe: TLSProbeResult) -> tuple[DiscoveryItem, ..
     if probe.cipher_name:
         hint_note = f" [server: {probe.server_hint}]" if probe.server_hint else ""
         drop_note = (
-            " [WARNING: large hybrid ML-KEM ClientHello was dropped or reset by firewall/middlebox]"
+            f" [WARNING: hybrid ML-KEM ClientHello dropped by a firewall, middlebox or the server: {middlebox_note(probe)}]"
             if probe.middlebox_intolerance
             else ""
         )

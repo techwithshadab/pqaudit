@@ -203,6 +203,9 @@ def test_a_network_that_drops_the_long_hello():
 
     _, result = probe(script, timeout=0.4)
     assert result.pq_status == "blocked" and result.middlebox_intolerance
+    assert result.middlebox_cause == "unresolved"  # no same-size control is sent over QUIC
+    assert [label for label, _ in result.probe_attempts] == ["hybrid", "classical", "hybrid-repeat"]
+    assert "the cause is unresolved" in tls.describe_tls_probe(result)
 
 
 @pytest.mark.parametrize(

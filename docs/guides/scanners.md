@@ -77,6 +77,22 @@
     | `blocked` | The large hybrid handshake went unanswered twice while a small classical one was answered | Look at firewalls and load balancers in between |
     | `unknown` | Not enough answers to tell | Scan again |
 
+    When the hybrid ClientHello gets no answer, pqaudit sends three controls, one at a time. They differ only in size and content:
+
+    1. A small classical ClientHello. If it is not answered either, the verdict is `unknown`, or `not_found` when the server answers with TLS 1.2.
+    2. A classical ClientHello padded to the exact length of the hybrid one, with an RFC 7685 padding extension.
+    3. The hybrid ClientHello again, so that one lost packet is not called a broken firewall.
+
+    `middlebox_cause` then says what was found:
+
+    | `middlebox_cause` | What happened | What it means |
+    |---|---|---|
+    | `size` | The padded classical hello and the hybrid repeat were both dropped | Something on the path drops any large ClientHello, whatever is in it |
+    | `mlkem` | The padded classical hello got through, the hybrid repeat did not | A box drops the hybrid group or the ML-KEM key share itself |
+    | `unresolved` | The answers do not fit either cause, or the probe ran over QUIC | No cause is claimed. QUIC pads every first packet anyway, so no same-size control is sent there |
+
+    If the hybrid repeat is answered with a hybrid group, the first loss was transient and the verdict is `negotiated`. `probe_attempts` lists every ClientHello sent (`hybrid`, `classical`, `classical-padded`, `hybrid-repeat`, `pq-only`) and how it ended: `reply`, `alert`, `timeout`, `reset`, `closed` or `unreachable`. A timeout and a reset point at different kinds of box. All of this is one observation from one vantage point. A probe from another network tells a problem on the path from a problem at the endpoint.
+
     A server without hybrid also gets a `hybrid_gap`: the one thing to fix first, whatever else is wrong. Its `code` is `blocked_on_the_way`, `offered_not_preferred`, `no_tls13`, `software_too_old`, `not_offered` or `not_determined`, and `cause` and `fix` say it in words. "Too old" is only said when the server names its version, as OpenSSH always does and Apache sometimes.
 
     `--require-pq-kex`, `--require-mlkem` and the policy packs pass only on `negotiated`. An untrusted certificate is reported next to the verdict (`cert_trusted`, `cert_trust_error`) and does not decide those gates.

@@ -23,6 +23,8 @@ from pqaudit.safeapply import CONFIRMED, LEFT_ALONE, PARTIAL, ROLLED_BACK, UNTES
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses shell scripts as servers")
 
 OLD = "events {}\nhttp {\n  ssl_protocols TLSv1 TLSv1.2;\n}\n"
+# Found before the tests narrow PATH. macOS has no /bin/grep, only /usr/bin/grep.
+GREP = shutil.which("grep") or "/usr/bin/grep"
 
 
 @pytest.fixture
@@ -56,7 +58,7 @@ def refuses(word: str, version: str) -> str:
     """A server that prints its version, and refuses a config that holds a word."""
     return (
         f'case "$1" in -V) echo "{version}"; exit 0;; esac\n'
-        f'for last; do :; done\nif /bin/grep -q {word} "$last"; then echo "unknown group {word}"; exit 1; fi\nexit 0'
+        f'for last; do :; done\nif {GREP} -q {word} "$last"; then echo "unknown group {word}"; exit 1; fi\nexit 0'
     )
 
 
@@ -139,7 +141,7 @@ APACHE_ITSELF = '''case "$1" in
 esac
 for last; do :; done
 if /bin/grep -q BROKEN "$last"; then echo "AH00526: Syntax error on line 1 of $last"; exit 1; fi
-echo "Syntax OK"'''
+echo "Syntax OK"'''.replace("/bin/grep", GREP)
 # Debian's script makes folders before it starts Apache, and Red Hat's takes one argument.
 WRAPPERS = [
     'echo "mkdir: Permission denied"; exit 1',

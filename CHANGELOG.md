@@ -20,6 +20,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **A quick win promised a gain for the effort of its cheapest fix.** The gain is for retiring the whole class, and
   fixing only the cheap member gained nothing. The effort shown is now the class's hardest fix, and the ranking counts
   every fix's days. Reported by Raymond Chang.
+- **An algorithm at P1 was not charged for its P2 uses.** When the P1 cap had already left that class at 0, a new
+  P1 finding cancelled the P2 charge and raised the score. Each tier now charges its own classes: RSA key exchange
+  and RSA signing are two migrations, to ML-KEM and to ML-DSA. Some scores drop by up to 5 points. Reported by Raymond
+  Chang; Hamza Shah made the case for keeping the two migrations apart.
 
 ### Added
 - The install commands in the docs run in CI every week, against what is published.

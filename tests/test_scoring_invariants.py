@@ -58,7 +58,6 @@ def test_more_findings_in_a_weaker_class_do_not_raise_the_score():
     assert score_of(before + added) <= score_of(before)
 
 
-@pytest.mark.xfail(strict=True, reason="a P1 class the cap leaves at 0 still cancels the P2 charge")
 def test_a_p1_finding_beyond_the_cap_does_not_cancel_the_p2_charge():
     """The P1 deduction stays capped at 40, while the existing P2 deduction disappears."""
     before = [
@@ -70,7 +69,6 @@ def test_a_p1_finding_beyond_the_cap_does_not_cancel_the_p2_charge():
     assert score_of([*before, added], lifetime=1.0) <= score_of(before, lifetime=1.0)
 
 
-@pytest.mark.xfail(strict=True, reason="the P1 dedup and the caps still interact")
 def test_adding_any_vulnerable_finding_never_raises_the_score():
     rng = random.Random(20261230)
     primitives = ("RSA", "ECDH", "X25519", "DSA", "ECDSA", "Ed25519", "RSA-4096", "AES-128", "MD5")

@@ -1430,7 +1430,6 @@ def _score_plan_core(
     total_deduction = 0
     distinct_high = 0
     has_p0_actionable = False
-    at_p1: set[str] = set()  # what costs points at P1 is not charged again for its less urgent uses
 
     for prio in (Priority.P0, Priority.P1, Priority.P2, Priority.P3):
         first_base, extra_base, cap = tier_params[prio]
@@ -1454,19 +1453,10 @@ def _score_plan_core(
 
         prio_running = 0
         first = True
+        # Each tier charges its own classes. A primitive at P1 and at P2 is two migrations, such as
+        # RSA key exchange (to ML-KEM) and RSA signing (to ML-DSA), and is charged in both. Letting
+        # a P1 class cancel the P2 one, when the P1 cap had left it at 0, raised the score.
         for prim, entries, best_weight in classes:
-            if prim in at_p1:
-                waterfall.append(
-                    ScoreWaterfallStep(
-                        label=f"{prio.value}: {prim}",
-                        delta=0,
-                        category="deduction",
-                        detail=f"{len(entries)} asset(s), role={entries[0].usage_role.value}, already counted at P1",
-                    )
-                )
-                continue
-            if prio is Priority.P1:
-                at_p1.add(prim)
             raw_unit = first_base if first else extra_base
             first = False
             weighted_ded = max(1, round(raw_unit * best_weight)) if best_weight > 0 else 0

@@ -53,3 +53,32 @@ def test_a_low_confidence_finding_that_starts_a_class_cannot_lower_the_breadth_p
     before, _ = compute_readiness_score(plan_for(many))
     after, _ = compute_readiness_score(plan_for([*many, found("DSA", "src/x.py:1", "low")]))
     assert after <= before
+
+
+PRIMITIVES = ("RSA", "ECDH", "X25519", "DSA", "ECDSA", "Ed25519", "RSA-4096", "AES-128", "MD5", "SHA-1", "3DES", "P-384", "DH")
+SOURCES = ("code", "config", "manifest", "tls_endpoint", "certificate", "ssh_endpoint")
+
+
+def test_adding_a_finding_never_raises_the_score_across_sources_tiers_and_caps():
+    """Wider than the search above: endpoints, certificates and many classes, so the P0 and P1 caps bind."""
+    import random
+
+    rng = random.Random(20270101)
+
+    def draw(n: int):
+        source = rng.choice(SOURCES)
+        location = f"edge{n}.example:443" if source in ("tls_endpoint", "ssh_endpoint") else f"src/f{n}.py:1"
+        if rng.random() < 0.1:
+            location = f"tests/f{n}.py:1"
+        return found(
+            rng.choice(PRIMITIVES), location, rng.choice(("high", "medium", "low")),
+            source=source, internet_facing=rng.random() < 0.5,
+        )
+
+    for _ in range(1500):
+        items = [draw(n) for n in range(rng.randint(1, 30))]
+        added = draw(999)
+        lifetime = rng.choice((1.0, 5.0, 10.0, 25.0))
+        before, _ = compute_readiness_score(plan_for(items, lifetime))
+        after, _ = compute_readiness_score(plan_for([*items, added], lifetime))
+        assert after <= before, f"{before} -> {after} on adding {added.primitive} ({added.source}, {added.confidence})"

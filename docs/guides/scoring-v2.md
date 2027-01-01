@@ -10,7 +10,7 @@
 
 1. **Post-Quantum Readiness Score (`0-100` / `A-F`, or `N/A`)**:
    - **Never lies on empty scans:** if 0 cryptographic assets are discovered, `pqaudit` returns `score: null` and `grade: "N/A"` (`Unverified`), never a false `100/100 (Grade A)`.
-   - Scores by distinct `(priority, primitive)` classes with per-tier caps (`P0` max `-55`, `P1` max `-40`, `P2` max `-15`, `P3` max `-6`, breadth max `-10`) plus `+8` PQC adoption credit (unlocked when `P0 == 0` and finalized NIST PQC/hybrid is detected outside test material). An algorithm that costs points at `P1` is not charged again for its less urgent uses.
+   - Scores by distinct `(priority, primitive)` classes with per-tier caps (`P0` max `-55`, `P1` max `-40`, `P2` max `-15`, `P3` max `-6`, breadth max `-10`) plus `+8` PQC adoption credit (unlocked when `P0 == 0` and finalized NIST PQC/hybrid is detected outside test material). Each tier charges its own classes: RSA key exchange at `P1` and RSA signing at `P2` are two migrations (to ML-KEM and to ML-DSA), and both cost points.
    - Within a tier, the heaviest class is charged the first, larger unit. Adding a finding never raises the score; `tests/test_scoring_invariants.py` checks that on thousands of random inventories.
 2. **Crypto-Agility Score (`0-100` / `A-F`, or `N/A`)**:
    - Measures rotation readiness across hardcoded code crypto, static public-key pinning (`Public-Key-Pins` / `pin-sha256`), primitive sprawl, long-lived/unmanaged certs (`>365d`), missing hybrid TLS/SSH transport, middlebox ML-KEM drops, and static/long-lived Non-Human Identities.

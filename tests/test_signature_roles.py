@@ -105,7 +105,11 @@ def test_libraries_for_tokens(note):
     assert rated("rsa", note, "manifest") == (TOKEN, "P2", False)
 
 
-def test_an_algorithm_is_not_charged_again_for_its_less_urgent_uses():
+def test_an_algorithm_is_charged_in_each_tier_it_is_used_in():
+    """RSA that signs (P1 here) and RSA in tokens (P2) are two migrations, so both cost points.
+
+    This used to be charged once, at P1. With the P1 cap that let adding exposure raise the score.
+    """
     signs = make_discovery(
         source="code", location="a.go:1", primitive="rsa", detail="Go `rsa.SignPSS`", confidence="high"
     )
@@ -131,11 +135,10 @@ def test_an_algorithm_is_not_charged_again_for_its_less_urgent_uses():
         return done
 
     both = score(signs, token)
-    assert both.score == score(signs).score < score(token).score
+    assert both.score < score(signs).score < score(token).score
     assert [(s.label, s.delta) for s in both.waterfall if "RSA" in s.label] == [
         ("P1: RSA", -12),
-        ("P2: RSA", 0),
+        ("P2: RSA", -5),
     ]
-    assert "already counted at P1" in both.waterfall[2].detail
-    assert score(signs, other).score < both.score, "another algorithm still costs points"
+    assert score(signs, other).score < score(signs).score, "another algorithm still costs points"
     assert all(win.score_gain > 0 for win in both.quick_wins)

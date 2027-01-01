@@ -432,6 +432,9 @@ class RemediationItem:
     migration_time_source: str = ""
     mosca_slack_years: float | None = None
     blocker: str | None = None
+    # Old signatures are renewed (re-timestamped or re-signed) before they weaken, so their
+    # verification horizon is carried by the renewal and not by this key.
+    signature_renewal: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -463,6 +466,8 @@ class RemediationItem:
             }
             if self.blocker:
                 payload["timing"]["blocker"] = self.blocker
+            if self.signature_renewal:
+                payload["timing"]["signature_renewal"] = True
         return payload
 
 
@@ -883,6 +888,7 @@ def assess_item(
     include_test_paths: bool = False,
     signature_lifetime_years: float | None = None,
     blocker: Blocker | None = None,
+    signature_renewal: bool = False,
 ) -> RemediationItem:
     """Apply Scoring v2 (Mosca timing + CARAF impact + confidence + usage role + qubit tier)."""
     if quantum_horizon_years is None:
@@ -985,7 +991,15 @@ def assess_item(
     # data must stay secret (harvest now, decrypt later). A signature must hold for as long as
     # anyone relies on verifying it (firmware, code signing, roots of trust): once a quantum
     # computer exists it can be forged, but a signature checked before then did its job.
-    if role is UsageRole.LONG_TERM_SIGNING and signature_lifetime_years is not None:
+    # Renewal changes the question. Archive timestamps and evidence records (RFC 3161, RFC 4998,
+    # ETSI EN 319 102-1) wrap old signatures in a new timestamp made with a stronger algorithm
+    # before the old one weakens. If the last renewal before a quantum computer uses ML-DSA,
+    # SLH-DSA, LMS or XMSS, old RSA or ECDSA signatures stay trustworthy however long they must
+    # verify. What has to beat the horizon is then the migration alone: X is carried, not lost.
+    renewed = signature_renewal and role is UsageRole.LONG_TERM_SIGNING
+    if renewed:
+        timing_basis, timing_lifetime = "authenticity", 0.0
+    elif role is UsageRole.LONG_TERM_SIGNING and signature_lifetime_years is not None:
         timing_basis, timing_lifetime = "authenticity", signature_lifetime_years
     elif role is UsageRole.EPHEMERAL_AUTH:
         timing_basis, timing_lifetime = "none", 0.0
@@ -1055,7 +1069,12 @@ def assess_item(
         elif item.internet_facing or mosca_exceeded:
             priority = Priority.P1
             reason = f"{finding.primitive} ({qtier.value}) is broken by Shor's algorithm and needs scheduled migration."
-            if mosca_exceeded and timing_basis == "authenticity":
+            if renewed:
+                reason += (
+                    " Old signatures are renewed, so only the migration has to beat the horizon; "
+                    "the renewal itself must use a post-quantum signature."
+                )
+            elif mosca_exceeded and timing_basis == "authenticity":
                 reason += (
                     f" Its signatures must verify for {timing_lifetime:g}y, and {migration_years:g}y of "
                     f"migration puts that past the {quantum_horizon_years:g}y horizon."
@@ -1113,6 +1132,7 @@ def assess_item(
         migration_time_source=migration_source,
         mosca_slack_years=round(slack, 2),
         blocker=blocker.name if blocker is not None and migration_source.startswith("blocker") else None,
+        signature_renewal=renewed,
     )
 
 
@@ -1147,6 +1167,7 @@ def build_remediation_plan(
     include_test_paths: bool = False,
     signature_lifetime_years: float | None = None,
     blockers: Sequence[Blocker] = (),
+    signature_renewal: bool = False,
 ) -> tuple[RemediationItem, ...]:
     """Score, deduplicate, and rank discovered items from highest priority to lowest."""
     if quantum_horizon_years is None:
@@ -1173,6 +1194,7 @@ def build_remediation_plan(
         urole = pol.usage_role if pol is not None else None
         myears = pol.migration_years if pol is not None else None
         slife = getattr(pol, "signature_lifetime_years", None) if pol is not None else None
+        renewal = getattr(pol, "signature_renewal", None) if pol is not None else None
         waits_on = [b for b in blockers if b.holds_up(item.location)]
         assessed.append(
             assess_item(
@@ -1187,6 +1209,7 @@ def build_remediation_plan(
                 migration_years_override=myears,
                 signature_lifetime_years=slife if slife is not None else signature_lifetime_years,
                 blocker=max(waits_on, key=lambda b: b.lead_time_years) if waits_on else None,
+                signature_renewal=signature_renewal if renewal is None else renewal,
             )
         )
 

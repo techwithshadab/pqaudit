@@ -36,6 +36,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **`--signature-lifetime`**, and `signature_lifetime_years` in `pqaudit.toml`, overall and per asset. Long-term
   signing keys are timed by how long their signatures must verify, not by how long data must stay secret. Without it
   nothing changes.
+- **`--signature-renewal`**, and `signature_renewal` overall or per asset. Long-term signatures that are
+  re-timestamped or re-signed before they weaken (RFC 3161, RFC 4998, ETSI EN 319 102-1) are timed by the
+  migration alone. Suggested by Seunghyun Kim.
 - **Shared blockers** under `[blockers]` in `pqaudit.toml`: a lead time, the assets it holds up, an owner, evidence
   and a confidence. The report lists each with its latest start and marks the critical path.
 - Each finding records its Mosca timing: which lifetime it used, its migration time and where that came from (the

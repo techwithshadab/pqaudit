@@ -55,6 +55,10 @@
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         },
+        "signature_renewal": {
+          "description": "Only when set: old signatures are renewed before they weaken",
+          "type": "boolean"
+        },
         "scanned_paths": { "type": "array", "items": { "type": "string" } }
       }
     },
@@ -134,7 +138,8 @@
               "migration_years": { "type": "number" },
               "migration_time_source": { "type": "string" },
               "slack_years": { "description": "Negative when the inequality is not met", "type": "number" },
-              "blocker": { "type": "string" }
+              "blocker": { "type": "string" },
+              "signature_renewal": { "type": "boolean" }
             }
           }
         }

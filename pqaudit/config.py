@@ -20,6 +20,7 @@ class AssetPolicy:
     usage_role: str | None = None
     migration_years: float | None = None
     signature_lifetime_years: float | None = None
+    signature_renewal: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class PQAuditConfig:
     data_lifetime_years: float = 5.0
     quantum_horizon_years: float | None = None
     signature_lifetime_years: float | None = None
+    signature_renewal: bool = False
     blockers: tuple[Blocker, ...] = ()
     paths: tuple[str, ...] = ()
     rules: tuple[str, ...] = ()
@@ -180,6 +182,9 @@ def load_config(path: str | Path) -> PQAuditConfig:
                     usage_role=urole,
                     migration_years=myears,
                     signature_lifetime_years=float(slife_raw) if slife_raw is not None else None,
+                    signature_renewal=(
+                        bool(settings["signature_renewal"]) if "signature_renewal" in settings else None
+                    ),
                 )
             )
         elif isinstance(settings, (int, float)):
@@ -224,6 +229,7 @@ def load_config(path: str | Path) -> PQAuditConfig:
         signature_lifetime_years=(
             float(slife) if (slife := audit.get("signature_lifetime_years")) is not None else None
         ),
+        signature_renewal=bool(audit.get("signature_renewal", False)),
         blockers=tuple(blockers),
         paths=tuple(str(p) for p in (audit.get("paths") or ())),
         rules=tuple(str(r) for r in (audit.get("rules") or ())),

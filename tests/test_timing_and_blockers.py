@@ -127,3 +127,38 @@ def test_the_report_carries_the_timing_the_queue_and_the_blockers():
     text = pqaudit.render_text(report)
     assert "Migration Blockers" in text and "Needs Verification (1)" in text
     assert "## Migration Blockers" in pqaudit.render_markdown(report)
+
+
+def test_renewed_signatures_are_timed_by_the_migration_alone():
+    firmware = assess_item(signing(), data_lifetime_years=1, quantum_horizon_years=9, signature_lifetime_years=15)
+    renewed = assess_item(
+        signing(), data_lifetime_years=1, quantum_horizon_years=9, signature_lifetime_years=15, signature_renewal=True
+    )
+    assert firmware.priority.value == "P1" and renewed.priority.value == "P2"
+    assert renewed.timing_lifetime_years == 0 and renewed.signature_renewal
+    assert renewed.to_dict()["timing"]["signature_renewal"] is True
+
+
+def test_renewal_does_not_help_a_key_whose_migration_alone_misses_the_horizon():
+    hsm = Blocker(name="hsm", lead_time_years=10, assets=("fw/*",))
+    (entry,) = build_remediation_plan(
+        [signing()], data_lifetime_years=1, quantum_horizon_years=9, blockers=[hsm], signature_renewal=True
+    )
+    assert entry.signature_renewal and entry.mosca_slack_years < 0 and entry.priority.value == "P1"
+
+
+def test_renewal_applies_only_to_long_term_signing():
+    entry = assess_item(sealing(), data_lifetime_years=10, quantum_horizon_years=9, signature_renewal=True)
+    assert not entry.signature_renewal and entry.timing_lifetime_years == 10
+
+
+def test_renewal_is_set_per_asset_in_pqaudit_toml(tmp_path: Path):
+    cfg = tmp_path / "pqaudit.toml"
+    cfg.write_text(
+        '[audit]\nsignature_renewal = true\n\n[assets."fw/*"]\ndata_lifetime_years = 1\nsignature_renewal = false\n',
+        encoding="utf-8",
+    )
+    loaded = load_config(cfg)
+    assert loaded.signature_renewal is True
+    assert loaded.resolve_asset_policy("fw/a.bin").signature_renewal is False
+    assert loaded.resolve_asset_policy("docs/x") is None

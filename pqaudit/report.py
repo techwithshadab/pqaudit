@@ -55,6 +55,7 @@ class AuditReport:
     blockers: tuple[Blocker, ...] = ()
     # SHA-256 of the rules and classification that produced this report (see evidence.py)
     rules_sha256: str | None = None
+    signature_renewal: bool = False
 
     def blocker_summary(self) -> list[dict[str, Any]]:
         return summarize_blockers(self.plan, self.blockers, self.quantum_horizon_years)
@@ -123,6 +124,7 @@ class AuditReport:
                     else {}
                 ),
                 **({"rules_sha256": self.rules_sha256} if self.rules_sha256 else {}),
+                **({"signature_renewal": True} if self.signature_renewal else {}),
             },
             "environment": self.environment.to_dict(),
             "tls_probes": [probe.to_dict() for probe in self.tls_probes],

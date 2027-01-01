@@ -18,6 +18,7 @@ pqaudit init --profile clinic
 data_lifetime_years = 10
 # quantum_horizon_years = 10           # default: the years left until 2035 (NIST IR 8547)
 # signature_lifetime_years = 15        # how long signatures must keep verifying (default: data_lifetime_years)
+# signature_renewal = true             # old signatures are re-timestamped or re-signed before they weaken
 paths = ["src", "infra"]
 rules = ["our-rules.json"]             # detection rules of your own, see the rule file guide
 hosts = ["api.example.com:443", "smtp://mail.example.com:587"]
@@ -53,6 +54,7 @@ migration_years = 3.5                  # Override third-party vendor migration t
 
 [assets."firmware/**"]
 signature_lifetime_years = 20          # devices in the field verify these signatures for 20 years
+signature_renewal = false              # a boot ROM cannot check a renewed timestamp
 
 # Shared blockers: things several assets wait on before they can migrate
 [blockers."hsm-firmware"]
@@ -71,6 +73,20 @@ secret. A signature only has to hold for as long as anyone relies on verifying i
 images, code signing and roots of trust can be verified for decades, a TLS handshake for a
 second. `--signature-lifetime` or `signature_lifetime_years` sets Mosca's X for long-term
 signing keys. Without it, they use the data lifetime, as before.
+
+### Signature renewal
+
+Some signatures are kept trustworthy by renewal rather than by their own key. Archive
+timestamps and evidence records (RFC 3161, RFC 4998, ETSI EN 319 102-1) wrap old signatures
+in a new timestamp, made with a stronger algorithm, before the old one weakens. If the last
+renewal before a quantum computer uses ML-DSA, SLH-DSA, LMS or XMSS, an old RSA or ECDSA
+signature stays trustworthy however long it must verify.
+
+`--signature-renewal` or `signature_renewal = true` says your long-term signatures are
+renewed. Their lifetime then drops out of Mosca's inequality: only the migration has to beat
+the horizon. Set it per asset where it does not hold. A verifier that only knows the original
+key, such as a boot ROM checking firmware, cannot use a renewed timestamp, so those signatures
+still need their full lifetime.
 
 ### Blockers
 

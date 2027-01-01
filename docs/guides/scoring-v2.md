@@ -56,6 +56,8 @@ Each finding also carries `exposure_weight` (its data tier), which confidence do
 Each finding records which lifetime Mosca's X was (`timing.basis`): `confidentiality` for
 encryption and key exchange, `authenticity` for long-term signing. Set the signature lifetime
 with `--signature-lifetime`; see the [configuration guide](configuration.md#signature-lifetime).
+Signatures that are re-timestamped or re-signed before they weaken can say so with
+`--signature-renewal`; see [signature renewal](configuration.md#signature-renewal).
 The finding also records its migration time, where that came from, and its slack: the horizon
 less lifetime and migration. Negative slack means the inequality is already lost.
 

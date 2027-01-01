@@ -63,7 +63,7 @@ def main() -> int:
     stale = []
     for path, table in tables().items():
         text = path.read_text(encoding="utf-8")
-        wanted = MARKED.sub(lambda m: m[1] + table + m[2], text)
+        wanted = MARKED.sub(lambda m: m[1] + table + m[2], text)  # noqa: B023 - sub() calls it right away
         if wanted != text:
             stale.append(path.name)
             if "--check" not in sys.argv:

@@ -6,14 +6,13 @@ import json
 from pathlib import Path
 
 import pqaudit
-from pqaudit.aiscan import extract_mcp_remote_hosts, scan_ai_text
+from pqaudit.aiscan import extract_mcp_remote_hosts
 from pqaudit.cli import main
 from pqaudit.config import load_config
 from pqaudit.diff import diff_reports, render_diff_markdown, render_diff_text
 from pqaudit.htmlreport import render_badge_svg, render_html
 from pqaudit.report import AuditReport, render_agent_json, render_markdown, render_text
 from pqaudit.risk import (
-    DataTier,
     Priority,
     QubitTier,
     UsageRole,

@@ -16,10 +16,9 @@ from pqaudit.cli import main
 from pqaudit.config import load_config
 from pqaudit.fleet import extract_ct_hostnames, load_targets_file, parse_targets_text
 from pqaudit.mcp import handle_mcp_request
-from pqaudit.pcap import audit_pcap_file, parse_pcap_bytes, scan_pcap_file
+from pqaudit.pcap import audit_pcap_file, parse_pcap_bytes
 from pqaudit.policy import (
     COMPLIANCE_POLICIES,
-    CustomPolicyRules,
     evaluate_policy,
     list_policies,
     resolve_policy_id,

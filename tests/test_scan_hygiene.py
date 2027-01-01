@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from pqaudit.filescan import _SKIP_DIRS
-from pqaudit.risk import _compute_coverage, build_remediation_plan
+from pqaudit.risk import _compute_coverage
 from pqaudit.filescan import scan_path
 
 

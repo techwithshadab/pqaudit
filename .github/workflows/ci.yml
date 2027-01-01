@@ -33,6 +33,8 @@ jobs:
           assert not reqs, f'Runtime dependencies must be empty, found: {reqs}'
           print('Zero runtime dependencies verified.')
           "
+      - name: Lint
+        run: ruff check .
       - name: Run test suite
         run: pytest -v
       - name: Verify sdist and wheel build

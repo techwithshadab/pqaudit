@@ -76,7 +76,7 @@ def test_pqaudit_declares_no_runtime_dependency_of_its_own():
     root = Path(__file__).resolve().parent.parent
     found = set(_fallback_pyproject_deps((root / "pyproject.toml").read_text(encoding="utf-8")))
     assert "cryptography" not in found
-    assert found <= {"pytest", "mkdocs-material"}, f"unexpected declared deps: {found}"
+    assert found <= {"pytest", "ruff", "mkdocs-material"}, f"unexpected declared deps: {found}"
 
 
 @pytest.mark.parametrize("blob", [NOISE, REAL, POETRY])

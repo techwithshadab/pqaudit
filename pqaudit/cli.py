@@ -26,6 +26,7 @@ from .aggregate import (
 from .cbom import CBOM_SPECS, DEFAULT_CBOM_SPEC, render_cbom
 from .classify import classify, list_primitives
 from .config import PQAuditConfig, STARTER_PROFILES, load_config, render_starter_config
+from .evidence import ruleset_digest
 from .diff import (
     diff_report_files,
     diff_reports,
@@ -478,6 +479,7 @@ def _run_audit(args: argparse.Namespace) -> int:
         target_type=target_type,
         signature_lifetime_years=signature_lifetime,
         blockers=cfg.blockers,
+        rules_sha256=ruleset_digest([*cfg.rules, *args.rules]),
     )
     if policy_id is not None or not cfg.policy.is_empty:
         policy_eval = evaluate_policy(

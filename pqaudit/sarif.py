@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from . import __version__
+from .evidence import EvidenceHasher
 from .report import AuditReport
 from .risk import Priority, RemediationItem
 
@@ -57,6 +58,9 @@ def build_sarif(report: AuditReport) -> dict[str, Any]:
     """Build a SARIF 2.1.0 dictionary from an AuditReport (actionable findings only)."""
     rules_by_id: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
+    hasher = EvidenceHasher(report.scanned_paths)
+    artifacts: list[dict[str, Any]] = []
+    artifact_index: dict[str, int] = {}
 
     for entry in report.plan:
         if entry.priority is Priority.OK:
@@ -93,6 +97,17 @@ def build_sarif(report: AuditReport) -> dict[str, Any]:
         phys_loc: dict[str, Any] = {"artifactLocation": {"uri": uri}}
         if line_no is not None and d.source in ("code", "ssh_key"):
             phys_loc["region"] = {"startLine": line_no}
+        evidence = hasher.evidence(d.location, d.source)
+        if "file_sha256" in evidence:
+            if uri not in artifact_index:
+                artifact_index[uri] = len(artifacts)
+                artifacts.append({"location": {"uri": uri}, "hashes": {"sha-256": evidence["file_sha256"]}})
+            phys_loc["artifactLocation"]["index"] = artifact_index[uri]
+        fingerprints = (
+            {"partialFingerprints": {"pqaudit/lineSha256/v1": evidence["line_sha256"]}}
+            if "line_sha256" in evidence
+            else {}
+        )
 
         state: dict[str, str] = {}
         if report.baseline is not None:
@@ -110,11 +125,22 @@ def build_sarif(report: AuditReport) -> dict[str, Any]:
                 )
             },
             "locations": [{"physicalLocation": phys_loc}],
+            **fingerprints,
             "properties": {
                 "pqaudit:priority": entry.priority.value,
                 "pqaudit:effort": entry.effort.value,
                 "pqaudit:hndl_at_risk": entry.hndl_at_risk,
                 "pqaudit:source": d.source,
+                "pqaudit:confidence": d.confidence,
+                **(
+                    {
+                        "pqaudit:exposure_weight": entry.exposure_weight,
+                        "pqaudit:needs_verification": entry.needs_verification,
+                        "pqaudit:timing": entry.to_dict()["timing"],
+                    }
+                    if entry.timing_basis != "none"
+                    else {}
+                ),
             },
         })
 
@@ -129,8 +155,14 @@ def build_sarif(report: AuditReport) -> dict[str, Any]:
                         "version": __version__,
                         "informationUri": _INFO_URI,
                         "rules": list(rules_by_id.values()),
+                        **(
+                            {"properties": {"pqaudit:rules_sha256": report.rules_sha256}}
+                            if report.rules_sha256
+                            else {}
+                        ),
                     }
                 },
+                **({"artifacts": artifacts} if artifacts else {}),
                 "results": results,
             }
         ],

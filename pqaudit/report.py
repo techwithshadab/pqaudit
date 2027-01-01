@@ -53,6 +53,8 @@ class AuditReport:
     baseline: DiffResult | None = None
     signature_lifetime_years: float | None = None
     blockers: tuple[Blocker, ...] = ()
+    # SHA-256 of the rules and classification that produced this report (see evidence.py)
+    rules_sha256: str | None = None
 
     def blocker_summary(self) -> list[dict[str, Any]]:
         return summarize_blockers(self.plan, self.blockers, self.quantum_horizon_years)
@@ -120,6 +122,7 @@ class AuditReport:
                     if self.signature_lifetime_years is not None
                     else {}
                 ),
+                **({"rules_sha256": self.rules_sha256} if self.rules_sha256 else {}),
             },
             "environment": self.environment.to_dict(),
             "tls_probes": [probe.to_dict() for probe in self.tls_probes],

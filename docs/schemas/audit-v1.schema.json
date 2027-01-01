@@ -50,6 +50,11 @@
           "type": "number",
           "minimum": 0
         },
+        "rules_sha256": {
+          "description": "SHA-256 of pqaudit's rules and classification, and of any --rules files",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
         "scanned_paths": { "type": "array", "items": { "type": "string" } }
       }
     },

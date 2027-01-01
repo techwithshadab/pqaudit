@@ -10,8 +10,10 @@ import uuid
 
 from . import ORGANIZATION, __version__
 from .classify import Category, Exposure
+from .evidence import EvidenceHasher
 from .inventory import split_location
 from .report import AuditReport
+from .risk import RemediationItem
 
 # Representative OIDs and security levels for CycloneDX 1.6 cryptoProperties
 _CBOM_ALGORITHM_META: dict[str, dict[str, Any]] = {
@@ -304,6 +306,7 @@ def build_cbom(
     ts = timestamp or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     serial = serial_number or f"urn:uuid:{uuid.uuid4()}"
 
+    hasher = EvidenceHasher(report.scanned_paths)
     components: list[dict[str, Any]] = []
     for idx, entry in enumerate(report.plan, start=1):
         d = entry.item
@@ -349,6 +352,7 @@ def build_cbom(
                 {"name": "pqaudit:hndl_at_risk", "value": str(entry.hndl_at_risk).lower()},
                 {"name": "pqaudit:effort", "value": entry.effort.value},
                 {"name": "pqaudit:replacement", "value": finding.replacement},
+                *_finding_properties(entry, hasher.evidence(d.location, d.source)),
             ],
         }
         components.append(component)
@@ -384,10 +388,39 @@ def build_cbom(
                     if report.horizon_reason
                     else []
                 ),
+                *(
+                    [{"name": "pqaudit:signature_lifetime_years", "value": f"{report.signature_lifetime_years:g}"}]
+                    if report.signature_lifetime_years is not None
+                    else []
+                ),
+                *([{"name": "pqaudit:rules_sha256", "value": report.rules_sha256}] if report.rules_sha256 else []),
             ],
         },
         "components": components,
     }
+
+
+def _finding_properties(entry: RemediationItem, evidence: dict[str, str]) -> list[dict[str, str]]:
+    """Confidence, verification, Mosca timing and content digests, as CycloneDX name/value pairs."""
+    pairs: list[tuple[str, str]] = [("confidence", entry.item.confidence)]
+    if entry.timing_basis != "none":
+        pairs += [
+            ("exposure_weight", f"{entry.exposure_weight:g}"),
+            ("needs_verification", str(entry.needs_verification).lower()),
+            ("timing_basis", entry.timing_basis),
+        ]
+        if entry.timing_lifetime_years is not None:
+            pairs.append(("timing_lifetime_years", f"{entry.timing_lifetime_years:g}"))
+        if entry.migration_years is not None:
+            pairs.append(("migration_years", f"{entry.migration_years:g}"))
+        if entry.migration_time_source:
+            pairs.append(("migration_time_source", entry.migration_time_source))
+        if entry.mosca_slack_years is not None:
+            pairs.append(("slack_years", f"{entry.mosca_slack_years:g}"))
+        if entry.blocker:
+            pairs.append(("blocker", entry.blocker))
+    pairs += [(f"evidence_{k}", v) for k, v in evidence.items()]
+    return [{"name": f"pqaudit:{k}", "value": v} for k, v in pairs]
 
 
 def _crypto_functions(category: Category) -> list[str]:

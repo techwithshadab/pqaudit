@@ -94,6 +94,17 @@ pqaudit audit --no-env --path . --format cbom --output cbom.json
 pqaudit audit --no-env --path . --format sarif --output pqaudit.sarif
 ```
 
+Each finding in a file carries a SHA-256 of that file and of its line. In the CBOM these are the
+`pqaudit:evidence_file_sha256` and `pqaudit:evidence_line_sha256` properties. In SARIF they are
+the artifact's `hashes` and the result's `partialFingerprints`. Every report also carries
+`rules_sha256`, a digest of pqaudit's rules and classification and of any `--rules` files. With
+the same checkout and the same pqaudit, anyone can re-run the scan and check each finding against
+the same bytes. Nothing is signed: this is reproducibility, not attestation.
+
+Both formats also carry each finding's confidence, `needs_verification` and Mosca timing. SARIF
+lists only findings that need action, because code scanning has no use for the rest; the CBOM
+lists everything.
+
 ### 5. Fix It, and Check the Fix
 
 ```bash

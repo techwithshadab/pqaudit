@@ -41,6 +41,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Each finding records its Mosca timing: which lifetime it used, its migration time and where that came from (the
   org profile's default is marked as an assumption), and its slack.
 - Suggested by Hamza Shah on the NIST pqc-forum, with refinements from Seunghyun Kim (Blockwave Labs).
+- **Findings in CBOM and SARIF can be checked again.** A finding in a file carries a SHA-256 of the file and of
+  its line (CBOM properties; SARIF artifact `hashes` and `partialFingerprints`). Reports carry `rules_sha256`,
+  a digest of the rules and classification that produced them. Both formats now also carry confidence,
+  `needs_verification` and the Mosca timing. Suggested by Seunghyun Kim.
 - **The TLS probe now says why a hybrid ClientHello was dropped.** When the hybrid hello gets no answer, pqaudit
   also sends a classical hello padded to the same length. If that one is dropped too, a path drops large
   ClientHellos (`middlebox_cause: size`). If it gets through, the ML-KEM content is what is dropped

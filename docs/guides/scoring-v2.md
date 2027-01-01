@@ -83,7 +83,7 @@ line in the Score Waterfall rather than silently dropped:
   0   320 finding(s) in test, fixture or documentation paths   [excluded]
 ```
 
-Score them anyway with `--include-test-paths`. Test material costs nothing, and it earns nothing either: post-quantum algorithms found only there do not unlock the `+8` credit or raise the maturity level.
+Score them anyway with `--include-test-paths`. Test material costs nothing, and it earns nothing either: post-quantum algorithms found only there do not unlock the `+8` credit or raise the maturity level. The same goes for capability that is not use: the Python and OpenSSL pqaudit runs under, and library versions found in binaries, are inventoried but are not evidence that anything is deployed.
 
 ### One Finding, Four Meanings
 

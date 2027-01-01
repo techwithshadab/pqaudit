@@ -1319,6 +1319,14 @@ def _compute_coverage(
 
 # Roles whose findings are inventory but not evidence of what is deployed.
 _NOT_DEPLOYED = frozenset({UsageRole.TEST_FIXTURE, UsageRole.NON_SECURITY})
+# Sources that say what software can do, not that anything uses it. "environment" is the Python and
+# OpenSSL pqaudit itself runs under: an OpenSSL 3.5 that can do ML-KEM is a fact about the scanning
+# machine, not about the project. "binary" is a library version found in a program.
+_CAPABILITY_ONLY = frozenset({"binary", "environment"})
+
+
+def _is_deployment_evidence(entry: RemediationItem) -> bool:
+    return entry.usage_role not in _NOT_DEPLOYED and entry.item.source not in _CAPABILITY_ONLY
 
 
 def _class_weight(
@@ -1368,15 +1376,14 @@ def _compute_maturity(
     # Test material and non-security uses are not evidence that anything is deployed either.
     has_hybrid_kem = any(
         e.priority is Priority.OK
-        and e.usage_role not in _NOT_DEPLOYED
-        and e.item.source != "binary"
+        and _is_deployment_evidence(e)
         and _is_pqc_kem(e.item.finding.primitive)
         and not _UNSAFE_DRAFT_PQC_RE.search(f"{e.item.primitive} {e.item.detail}")
         for e in plan
     )
     has_pqc_sig = any(
         e.priority is Priority.OK
-        and e.usage_role not in _NOT_DEPLOYED
+        and _is_deployment_evidence(e)
         and _is_pqc_sig(e.item.finding.primitive)
         and not _UNSAFE_DRAFT_PQC_RE.search(f"{e.item.primitive} {e.item.detail}")
         for e in plan
@@ -1472,11 +1479,11 @@ def _score_plan_core(
             ),
         )
 
-    # Test material costs nothing, so it earns nothing either.
+    # Test material costs nothing, so it earns nothing either. Nor does what the scanning machine's
+    # own Python and OpenSSL can do: that says nothing about the project.
     has_pqc_ok = any(
         e.priority is Priority.OK
-        and e.usage_role not in _NOT_DEPLOYED
-        and e.item.source != "binary"
+        and _is_deployment_evidence(e)
         and _is_pqc_primitive(e.item.finding.primitive)
         and not _UNSAFE_DRAFT_PQC_RE.search(f"{e.item.primitive} {e.item.detail}")
         for e in plan

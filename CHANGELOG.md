@@ -24,6 +24,9 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   P1 finding cancelled the P2 charge and raised the score. Each tier now charges its own classes: RSA key exchange
   and RSA signing are two migrations, to ML-KEM and to ML-DSA. Some scores drop by up to 5 points. Reported by Raymond
   Chang; Hamza Shah made the case for keeping the two migrations apart.
+- **The scanning machine's own OpenSSL counted as the project's.** An OpenSSL 3.5 under pqaudit can do ML-KEM,
+  and that alone earned the +8 credit and maturity L3 for a project with no post-quantum code. What pqaudit's
+  runtime can do is now inventoried but earns nothing. Found by Seunghyun Kim (Blockwave Labs).
 
 ### Added
 - The install commands in the docs run in CI every week, against what is published.

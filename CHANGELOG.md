@@ -11,6 +11,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `brew install techwithshadab/pqaudit/pqaudit`. The formula was also still at 1.0.2.
 - The README's command for checking the attestation of an install gave `gh` a folder, and it needs a file.
 - The description of the MCP tool `audit_path` still said 11 languages and 6 server configs. It is 12 and 7.
+- **Adding a finding could raise the readiness score.** Within a priority tier, the class with the most findings took
+  the larger first deduction, at its own weight. Two more medium-confidence ECDH findings beside two RSA ones took the
+  score from 83 to 85. The heaviest class now takes that unit. Reported by Raymond Chang on the NIST pqc-forum.
+- **ML-KEM and ML-DSA in test fixtures counted as deployed.** They earned the +8 adoption credit and raised the
+  maturity level from L2 to L4, while production RSA was unchanged. Test material now earns nothing, as it already
+  cost nothing. Reported by Raymond Chang.
+- **A quick win promised a gain for the effort of its cheapest fix.** The gain is for retiring the whole class, and
+  fixing only the cheap member gained nothing. The effort shown is now the class's hardest fix, and the ranking counts
+  every fix's days. Reported by Raymond Chang.
 
 ### Added
 - The install commands in the docs run in CI every week, against what is published.

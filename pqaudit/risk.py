@@ -1231,6 +1231,26 @@ def _compute_coverage(
     )
 
 
+# Roles whose findings are inventory but not evidence of what is deployed.
+_NOT_DEPLOYED = frozenset({UsageRole.TEST_FIXTURE, UsageRole.NON_SECURITY})
+
+
+def _class_weight(
+    entries: list[RemediationItem], prio: Priority, library_pqc_discount: float = 1.0
+) -> float:
+    """The weight of a (priority, primitive) class: its strongest call site, with the mild discounts."""
+    weight = max(e.confidence_weight * e.data_tier.weight for e in entries)
+    # Gentle library-mode discount for non-P0 code implementations when the library ships PQC
+    if library_pqc_discount < 1.0 and prio is not Priority.P0 and all(e.item.source == "code" for e in entries):
+        weight *= library_pqc_discount
+    # Mild qubit-tier factor on non-HNDL T2 large modulus (RSA-4096/P-384)
+    if prio is not Priority.P0 and all(
+        e.qubit_tier is QubitTier.T2_SHOR_LARGE and not e.hndl_at_risk for e in entries
+    ):
+        weight *= 0.85
+    return weight
+
+
 def _compute_maturity(
     plan: tuple[RemediationItem, ...] | list[RemediationItem],
     coverage: CoverageAssessment,
@@ -1259,8 +1279,10 @@ def _compute_maturity(
     p0_count = sum(1 for e in plan if e.priority is Priority.P0)
     p1_count = sum(1 for e in plan if e.priority is Priority.P1)
     # The version of a library in a program says what it can do, not that anything uses it.
+    # Test material and non-security uses are not evidence that anything is deployed either.
     has_hybrid_kem = any(
         e.priority is Priority.OK
+        and e.usage_role not in _NOT_DEPLOYED
         and e.item.source != "binary"
         and _is_pqc_kem(e.item.finding.primitive)
         and not _UNSAFE_DRAFT_PQC_RE.search(f"{e.item.primitive} {e.item.detail}")
@@ -1268,6 +1290,7 @@ def _compute_maturity(
     )
     has_pqc_sig = any(
         e.priority is Priority.OK
+        and e.usage_role not in _NOT_DEPLOYED
         and _is_pqc_sig(e.item.finding.primitive)
         and not _UNSAFE_DRAFT_PQC_RE.search(f"{e.item.primitive} {e.item.detail}")
         for e in plan
@@ -1363,8 +1386,10 @@ def _score_plan_core(
             ),
         )
 
+    # Test material costs nothing, so it earns nothing either.
     has_pqc_ok = any(
         e.priority is Priority.OK
+        and e.usage_role not in _NOT_DEPLOYED
         and e.item.source != "binary"
         and _is_pqc_primitive(e.item.finding.primitive)
         and not _UNSAFE_DRAFT_PQC_RE.search(f"{e.item.primitive} {e.item.detail}")
@@ -1409,9 +1434,16 @@ def _score_plan_core(
 
     for prio in (Priority.P0, Priority.P1, Priority.P2, Priority.P3):
         first_base, extra_base, cap = tier_params[prio]
+        # The heaviest class takes the larger first unit. Ordering by anything else lets a
+        # weaker class that gains findings take that unit at a lower weight, and then adding
+        # exposure raises the score (reported on the pqc-forum by Raymond Chang).
+        weighted = [
+            (prim, entries, _class_weight(entries, prio, library_pqc_discount))
+            for (p, prim), entries in grouped.items()
+            if p is prio
+        ]
         classes = sorted(
-            ((prim, entries) for (p, prim), entries in grouped.items() if p is prio),
-            key=lambda kv: (min(e.qubit_tier.rank for e in kv[1]), -len(kv[1]), kv[0]),
+            weighted, key=lambda c: (-c[2], min(e.qubit_tier.rank for e in c[1]), c[0])
         )
         if not classes:
             continue
@@ -1422,7 +1454,7 @@ def _score_plan_core(
 
         prio_running = 0
         first = True
-        for prim, entries in classes:
+        for prim, entries, best_weight in classes:
             if prim in at_p1:
                 waterfall.append(
                     ScoreWaterfallStep(
@@ -1437,22 +1469,6 @@ def _score_plan_core(
                 at_p1.add(prim)
             raw_unit = first_base if first else extra_base
             first = False
-            # Use strongest verified confidence x impact weight across call sites of this primitive
-            best_weight = max(e.confidence_weight * e.data_tier.weight for e in entries)
-            # Apply gentle library-mode discount for non-P0 code implementations when library ships PQC
-            if (
-                library_pqc_discount < 1.0
-                and prio is not Priority.P0
-                and all(e.item.source == "code" for e in entries)
-            ):
-                best_weight *= library_pqc_discount
-            # Mild qubit-tier factor on non-HNDL T2 large modulus (RSA-4096/P-384)
-            if (
-                prio is not Priority.P0
-                and all(e.qubit_tier is QubitTier.T2_SHOR_LARGE and not e.hndl_at_risk for e in entries)
-            ):
-                best_weight *= 0.85
-
             weighted_ded = max(1, round(raw_unit * best_weight)) if best_weight > 0 else 0
             remaining_cap = max(0, cap - prio_running)
             applied_ded = min(remaining_cap, weighted_ded)
@@ -1473,7 +1489,14 @@ def _score_plan_core(
                 )
             )
 
-    extra_sites = max(0, p0_p1_total - distinct_high)
+    # Only a class with a confident call site can absorb one, so a low-confidence finding that
+    # starts a new class cannot lower the penalty.
+    confident_classes = len({
+        key
+        for key, entries in grouped.items()
+        if key[0] in (Priority.P0, Priority.P1) and any(e.confidence_weight >= 0.6 for e in entries)
+    })
+    extra_sites = max(0, p0_p1_total - confident_classes)
     breadth_ded = min(10, extra_sites // 25)
     if breadth_ded > 0:
         total_deduction += breadth_ded
@@ -1564,8 +1587,11 @@ def compute_what_if_quick_wins(
         gain = max(0, proj_score - base_score)
         if gain <= 0:
             continue
-        min_effort = min((e.effort for e in entries), key=lambda ef: ef.days_weight)
-        roi = gain / min_effort.days_weight
+        # The gain is for retiring the whole class, so the effort is the whole class too: the
+        # hardest of its fixes, and every fix's days for the ranking. Pricing it at the cheapest
+        # member promised a gain that fixing that member alone does not give.
+        class_effort = max((e.effort for e in entries), key=lambda ef: ef.days_weight)
+        roi = gain / sum(e.effort.days_weight for e in entries)
         sims.append(
             (
                 roi,
@@ -1573,7 +1599,7 @@ def compute_what_if_quick_wins(
                     rank=0,
                     priority=prio.value,
                     primitive=prim,
-                    effort=min_effort.value,
+                    effort=class_effort.value,
                     affected_assets=len(entries),
                     score_gain=gain,
                     projected_score=proj_score,

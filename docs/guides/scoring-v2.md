@@ -10,7 +10,8 @@
 
 1. **Post-Quantum Readiness Score (`0-100` / `A-F`, or `N/A`)**:
    - **Never lies on empty scans:** if 0 cryptographic assets are discovered, `pqaudit` returns `score: null` and `grade: "N/A"` (`Unverified`), never a false `100/100 (Grade A)`.
-   - Scores by distinct `(priority, primitive)` classes with per-tier caps (`P0` max `-55`, `P1` max `-40`, `P2` max `-15`, `P3` max `-6`, breadth max `-10`) plus `+8` PQC adoption credit (unlocked when `P0 == 0` and finalized NIST PQC/hybrid is detected). An algorithm that costs points at `P1` is not charged again for its less urgent uses.
+   - Scores by distinct `(priority, primitive)` classes with per-tier caps (`P0` max `-55`, `P1` max `-40`, `P2` max `-15`, `P3` max `-6`, breadth max `-10`) plus `+8` PQC adoption credit (unlocked when `P0 == 0` and finalized NIST PQC/hybrid is detected outside test material). An algorithm that costs points at `P1` is not charged again for its less urgent uses.
+   - Within a tier, the heaviest class is charged the first, larger unit. Adding a finding never raises the score; `tests/test_scoring_invariants.py` checks that on thousands of random inventories.
 2. **Crypto-Agility Score (`0-100` / `A-F`, or `N/A`)**:
    - Measures rotation readiness across hardcoded code crypto, static public-key pinning (`Public-Key-Pins` / `pin-sha256`), primitive sprawl, long-lived/unmanaged certs (`>365d`), missing hybrid TLS/SSH transport, middlebox ML-KEM drops, and static/long-lived Non-Human Identities.
 3. **Audit Coverage (`unverified` | `partial` | `comprehensive`)**:
@@ -60,7 +61,7 @@ line in the Score Waterfall rather than silently dropped:
   0   320 finding(s) in test, fixture or documentation paths   [excluded]
 ```
 
-Score them anyway with `--include-test-paths`.
+Score them anyway with `--include-test-paths`. Test material costs nothing, and it earns nothing either: post-quantum algorithms found only there do not unlock the `+8` credit or raise the maturity level.
 
 ### One Finding, Four Meanings
 
@@ -84,7 +85,7 @@ under the application rubric the same repository scores 40/100 (D).
 ## Explainability: Score Waterfall, What-If Quick Wins & Persona Views
 
 - **Score Waterfall**: every report prints the exact point-by-point deduction/credit ledger.
-- **What-If Quick Wins Simulator**: simulates removing each actionable risk class and ranks fixes by **points recovered per engineering day**.
+- **What-If Quick Wins Simulator**: simulates retiring each actionable risk class and ranks fixes by **points recovered per engineering day**. The gain is for the whole class, so the effort shown is the whole class too: the hardest of its fixes, with every fix's days counted in the ranking.
 - **Persona Views (`--view`)**:
   - `developer` *(default)*: full waterfall, quick wins, and file:line remediation plan with CARAF treatments.
   - `executive`: concise 1-page summary without verbose line dumps.
